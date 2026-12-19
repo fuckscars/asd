@@ -9008,35 +9008,40 @@ local function remember(humanoid)
 end
 
 -- ---------------------------------------------------------------- noclip
-local noclip = { character = nil, list = {}, changed = {}, added = nil }
+-- Remember each part's actual collision state, rather than assuming body parts
+-- should all become collidable again. This also handles accessories and respawns.
+local noclip = { character = nil, list = {}, original = {}, added = nil }
+local function restoreNoclipParts()
+  for part, wasCollidable in pairs(noclip.original) do
+    if part.Parent then part.CanCollide = wasCollidable end
+  end
+end
+local function trackNoclipPart(part)
+  if not part:IsA("BasePart") then return end
+  if noclip.original[part] == nil then
+    noclip.original[part] = part.CanCollide
+    table.insert(noclip.list, part)
+  end
+  if part.CanCollide then part.CanCollide = false end
+end
 local function noclipStep()
   local character = B.character()
   if not character then return end
   if noclip.character ~= character then
-    if noclip.added then noclip.added:Disconnect() end
-    noclip.character, noclip.list, noclip.changed = character, {}, {}
-    for _, part in ipairs(character:GetDescendants()) do
-      if part:IsA("BasePart") then table.insert(noclip.list, part) end
-    end
-    noclip.added = character.DescendantAdded:Connect(function(part)
-      if part:IsA("BasePart") then table.insert(noclip.list, part) end
-    end)
+    if noclip.added then noclip.added:Disconnect(); noclip.added = nil end
+    restoreNoclipParts()
+    noclip.character, noclip.list, noclip.original = character, {}, {}
+    for _, part in ipairs(character:GetDescendants()) do trackNoclipPart(part) end
+    noclip.added = character.DescendantAdded:Connect(trackNoclipPart)
   end
   for _, part in ipairs(noclip.list) do
-    if part.CanCollide then
-      part.CanCollide = false
-      noclip.changed[part] = true
-    end
+    if part.Parent and part.CanCollide then part.CanCollide = false end
   end
 end
 local function stopNoclip()
   if noclip.added then noclip.added:Disconnect() end
-  for part in pairs(noclip.changed) do
-    -- only the parts that normally collide get it back
-    local name = part.Name
-    if part.Parent and (name == "HumanoidRootPart" or name == "Torso" or name == "UpperTorso" or name == "LowerTorso" or name == "Head") then part.CanCollide = true end
-  end
-  noclip = { character = nil, list = {}, changed = {}, added = nil }
+  restoreNoclipParts()
+  noclip = { character = nil, list = {}, original = {}, added = nil }
 end
 
 -- ---------------------------------------------------------------- per-step work
@@ -12898,6 +12903,7 @@ end
 -- ---------------------------------------------------------------- Combat
 B.pages[#B.pages + 1] = function()
   Aim.start()
+  Move.start()
   Window.page({ id = "combat", title = "Combat", icon = "crosshair", group = GROUP, order = 210, build = function(page)
     local aim = page:section({ title = "Aim assist", icon = "target", column = 1, weight = 7 })
     aim:toggle({ id = "aim.enabled", label = "Aim assist", desc = "Turns toward the player nearest your crosshair." })
@@ -13050,7 +13056,6 @@ B.pages[#B.pages + 1] = function()
     fly:slider({ id = "fly.idleEvery", label = "Change pose every", desc = "While hovering in one place. Off changes it only between hovers.", min = 0, max = 120, step = 1,
       format = function(v) return v <= 0 and "Off" or (util.format(v, 0) .. " s") end })
     fly:toggle({ id = "fly.autoLand", label = "Land on the way down", desc = "Flying down at the ground ends in the landing, timed so the feet arrive with you.", bindable = false })
-    fly:toggle({ id = "move.noclip", label = "Noclip", desc = "Walk and fly through walls." })
     fly:note({ icon = "info", text = "In the air: WASD steers, Space climbs, the descend key comes down easy, the boost key runs at the sound barrier. Hold Space on a straight climb and it accelerates through it. Fly down at the ground to land." })
 
     local boom = page:section({ title = "Launch & sound barrier", icon = "rocket", column = 2, weight = 4 })
@@ -36805,6 +36810,7 @@ do -- dahood_chat.lua
 --            .whitelist (.w) [players]   .blacklist (.b) [players]
 --            .asave [players]   .arevive [players]   (kept on a list: saved / revived every time they go down)
 --            .aremove (.ar) [players]: off the save list   .astop [players]: off the revive list
+--            .buy <item> [number]   .buy <gun> ammo [number]   .buy list   (you: buy it, then back where you stood)
 --            .cadd [player]   .cremove [player]   .cmds
 --  .cadd'd   everything above that is marked "control" in the table below
 --            (not the whitelist, .cadd itself, or .view: those stay yours)
@@ -37116,6 +37122,127 @@ define({ "weapon", "wep" }, { ctl = true, help = "weapon [name] <gun>: you go to
     jobs[DH.job] = true
     return true, "weapon", describe(who) .. (others and others > 0 and string.format("  (+%d similar)", others) or "") .. "  (to the " .. gun .. " pad)", "good"
   end })
+-- ---------------------------------------------------------------- .buy
+-- .buy <item> [number]          the nearest pad that sells it: over it, clicked, and back where you stood
+-- .buy <gun> ammo [number]      that gun's ammo; the number is how many times the pad is clicked (boxes), default 1
+-- .buy list                     what the shop sells
+-- Items come from the pads that are really on the map (DH.places), so a name is matched loosely (case, spaces and dashes
+-- ignored; the whole name, the start of it, then any part of it, the shortest wins) after a few short names are spelt out.
+-- The shop errand does the walking: it has the body only while nothing else here does, and puts it back where it stood.
+local BUY_SHORT = {
+  armor = "highmediumarmor", armour = "highmediumarmor", hma = "highmediumarmor", fire = "firearmor",
+  pepper = "pepperspray", spray = "pepperspray", ak = "ak47", sil = "silencer", sg = "shotgun", tacshot = "tactical",
+}
+for short, full in pairs(WEAPON_SHORT) do if not BUY_SHORT[short] then BUY_SHORT[short] = full end end
+local function isAmmo(bracket) return string.find(lower(bracket), "ammo", 1, true) ~= nil end
+-- every kind the shop sells, as its bracketed name ("5 [Rifle Ammo]" on the pad is "[Rifle Ammo]" here)
+local function shopKinds()
+  local out, seen = {}, {}
+  for _, item in ipairs(DH.places and DH.places() or {}) do
+    local bracket = string.match(item, "%b[]")
+    if bracket and not seen[bracket] then seen[bracket] = true; out[#out + 1] = bracket end
+  end
+  return out
+end
+local function shopNamed(text, ammo)
+  local key = squash(text)
+  if #key < 2 then return nil end
+  local needle = BUY_SHORT[key] or key
+  local best, bestTier, bestSize
+  for _, bracket in ipairs(shopKinds()) do
+    if isAmmo(bracket) == ammo then
+      local name = squash(bracket)
+      if ammo then name = (string.gsub(name, "ammo$", "")) end
+      local tier = (name == needle and 1) or (string.sub(name, 1, #needle) == needle and 2) or (string.find(name, needle, 1, true) and 3) or nil
+      if tier and (not bestTier or tier < bestTier or (tier == bestTier and #name < bestSize)) then best, bestTier, bestSize = bracket, tier, #name end
+    end
+  end
+  return best
+end
+-- "db ammo 5", "5 db ammo", "ammo db 5", "knife": the item words, the number, and whether it is ammo
+local function parseBuy(argument)
+  local words, count, ammo = {}, nil, false
+  for word in string.gmatch(argument or "", "%S+") do
+    if string.match(word, "^%d+$") and not count then count = tonumber(word)
+    elseif lower(word) == "ammo" then ammo = true
+    else words[#words + 1] = word end
+  end
+  return table.concat(words, " "), count, ammo
+end
+local function listShop()
+  local gear, rounds = {}, {}
+  for _, bracket in ipairs(shopKinds()) do
+    local name = string.match(bracket, "^%[(.*)%]$") or bracket
+    if isAmmo(bracket) then rounds[#rounds + 1] = (string.gsub(name, "%s*[Aa]mmo$", "")) else gear[#gear + 1] = name end
+  end
+  table.sort(gear); table.sort(rounds)
+  return gear, rounds
+end
+local function say_chunks(title, names)
+  local group, size = {}, 0
+  for _, name in ipairs(names) do
+    group[#group + 1] = name
+    size += #name + 2
+    if size > 110 then say(title, table.concat(group, ", "), nil); group, size = {}, 0 end
+  end
+  if #group > 0 then say(title, table.concat(group, ", "), nil) end
+end
+
+define({ "buy" }, { help = "buy <item> [number]: buy it and come back (" .. "buy <gun> ammo [number]: that gun's ammo, number = boxes; buy list)",
+  run = function(argument)
+    local text, count, ammo = parseBuy(argument)
+    if lower(text) == "list" and not ammo then
+      local gear, rounds = listShop()
+      if #gear + #rounds == 0 then return false, "buy", "the shop has not loaded in yet" end
+      say_chunks("buy: items", gear)
+      say_chunks("buy: ammo for", rounds)
+      return true, nil
+    end
+    if text == "" then
+      return false, "buy", "What? " .. PREFIX .. "buy <item> [number]   or   " .. PREFIX .. "buy <gun> ammo [number]   (" .. PREFIX .. "buy list)"
+    end
+    local item = shopNamed(text, ammo)
+    if not item then
+      return false, "buy", "No " .. (ammo and "ammo " or "") .. "pad matches \"" .. text .. "\"   (" .. PREFIX .. "buy list)"
+    end
+    local api, supply = DH.api, DH.supply
+    if not (api and supply and supply.errand and supply.free and DH.findPad) then return false, "buy", "the shop code is not ready yet" end
+    if chat.buying then return false, "buy", "already buying " .. chat.buying end
+    if not supply.free() then return false, "buy", "your body is busy (ragebot, void, a run, a save) or not ready" end
+    local root = B.root()
+    local pad = DH.findPad(item, root and root.Position)
+    if not pad then return false, "buy", "there is no " .. item .. " pad on the map" end
+    local price = tonumber((string.gsub(string.match(pad.Name, "%$([%d,]+)") or "", ",", ""))) or 0
+    count = math.min(math.max(count or 1, 1), 50)
+    local before = api.cash()
+    if price * count > before then
+      return false, "buy", item .. (count > 1 and (" x" .. count) or "") .. " is $" .. (price * count) .. " and you have $" .. before
+    end
+    chat.buying = item
+    local label = item .. (count > 1 and (" x" .. count) or "")
+    task.spawn(function()
+      local ok, err = pcall(function()
+        local job = { pad = pad, item = item, done = function() return api.cash() < before end }
+        if ammo or count > 1 then job.count = count end
+        supply.errand({ job }, "buy " .. item)
+      end)
+      chat.buying = nil
+      if not ok then B.fault("dahood.chat.buy", err); say("buy", "that went wrong (see the log)", "bad"); return end
+      -- (the cash takes a moment to show)
+      local waited = os.clock()
+      while os.clock() - waited < 0.4 and api.cash() >= before do task.wait() end
+      local spent = before - api.cash()
+      if spent <= 0 then
+        say("buy", "nothing was bought: " .. label .. " (the pad did not sell, or the body was taken)", "bad")
+      elseif (ammo or count > 1) and price > 0 and spent < price * count - 0.5 then
+        say("buy", string.format("%s: only %d of %d  ($%d)\nback where you were", item, math.floor(spent / price + 0.5), count, spent), "warn")
+      else
+        say("buy", string.format("%s  ($%d)\nback where you were", label, spent), "good")
+      end
+    end)
+    return true, "buy", label .. (price > 0 and ("  ($" .. (price * count) .. ")") or "") .. "\non my way", "good"
+  end })
+
 define({ "goto", "go" }, { ctl = true, help = "goto <name>: teleport behind them",
   run = function(argument, sender)
     return one(argument, sender, "goto", function(who)
@@ -37263,6 +37390,14 @@ define({ "food" }, { help = "food [number]: buy a Hamburger, Chicken and Pizza (
     local n = tonumber(string.match(argument or "", "%d+")) or 1
     local ok, why = DH.supply.buyFood(n)
     return ok, ok and "buying food" or "food", why, ok and "good" or "warn"
+  end })
+
+-- .heal: armour if it is low, food if there is none on you, then eat until the health is full.
+define({ "heal" }, { help = "heal: buy armour if it is low and food if you have none, then eat until you are at full health",
+  run = function()
+    if not (DH.supply and DH.supply.heal) then return false, "heal", "supply is not ready yet" end
+    local ok, why = DH.supply.heal()
+    return ok, ok and "healing" or "heal", why, ok and "good" or "warn"
   end })
 
 -- .armor: buy one High-Medium Armor, once.
@@ -38253,7 +38388,7 @@ local function player(page)
     end })
   box:toggle({ id = "dahood.chatNotes", label = "Notifications", desc = "A small box top right for each one.", default = true })
   box:slider({ id = "dahood.chatNoteTime", label = "Stays for", tip = "How long each box stays.", min = 1, max = 10, step = 0.5, default = 3.5, suffix = " s" })
-  box:note({ icon = "info", text = ".bring .stomp [name|all] .fling [name]   .weapon [name] <gun>   .mark / .unmark [names]   .autostomp (.as) / .autoremove (.atr) [names]   .rb [on|off]   .clear   .stop   .troll [name]   .view [name] / .unview   .astomp on|off   .rresolver   .void / .unvoid   (.hide / .unhide)   .loadout (.lo)   .ammo [number]   .food [number]   .armor   .autoarmor (.aarmor) [on|off]   .automask (.amask) [on|off|mask]   .revenge (.rv) on|off   .asave / .arevive [names] (kept on a list), .aremove (.ar) / .astop [names]   .cmds" })
+  box:note({ icon = "info", text = ".bring .stomp [name|all] .fling [name]   .weapon [name] <gun>   .mark / .unmark [names]   .autostomp (.as) / .autoremove (.atr) [names]   .rb [on|off]   .clear   .stop   .buy <item|gun ammo> [number]   .troll [name]   .view [name] / .unview   .astomp on|off   .rresolver   .void / .unvoid   (.hide / .unhide)   .loadout (.lo)   .ammo [number]   .food [number]   .armor   .autoarmor (.aarmor) [on|off]   .automask (.amask) [on|off|mask]   .revenge (.rv) on|off   .asave / .arevive [names] (kept on a list), .aremove (.ar) / .astop [names]   .cmds" })
   box:note({ icon = "info", text = "A name is any part of the user name or shown name. .whitelist (.w) and .blacklist (.b) say who you can or cannot target." })
 
   local control = page:section({ title = "Controllers", icon = "users", desc = "Players who can run the control commands on you from chat." })
@@ -39049,6 +39184,34 @@ local function start()
     end
   end, "dahood.nocollide")
 
+  -- ---------------------------------------------------------------- movement noclip: walk through walls
+  -- (This game's module says `universal = { "visuals" }`, so the Universal Movement page is never built and Move.start(), which
+  -- is what runs its noclip loop, never runs: the switch below changed a flag nothing read. So this is the loop, here, on the same
+  -- flag, "move.noclip", the flight reads too. The humanoid puts its parts back to solid every frame, so they are put out of it
+  -- every frame, before the physics, as the ragebot's own noclip does; what was switched off is switched back on when it is off.)
+  do
+    local clipped = {}
+    local function solidAgain()
+      for part in pairs(clipped) do if part.Parent then part.CanCollide = true end end
+      table.clear(clipped)
+    end
+    B.connect(RS.Stepped, function()
+      if not Config.get("move.noclip") then
+        if next(clipped) then solidAgain() end
+        return
+      end
+      local character = B.character()
+      if not character then return end
+      for _, part in ipairs(character:GetDescendants()) do
+        if part:IsA("BasePart") and part.CanCollide then
+          part.CanCollide = false
+          clipped[part] = true
+        end
+      end
+    end, "dahood.moveNoclip")
+    B.onUnload:connect(solidAgain)
+  end
+
   -- ---------------------------------------------------------------- rockets and grenades: out of the way
   local threats = {}          -- part -> true: a rocket (Launcher) or a thrown grenade (a Handle in Ignored)
   local function watchThreat(item)
@@ -39188,6 +39351,8 @@ local function page(hub)
     move:toggle({ id = "dahood.antiSlow", label = "Anti slow", desc = "Blocking, reloading or hurt: full speed anyway.", default = false })
     move:toggle({ id = "dahood.noJumpCd", label = "No jump cooldown", desc = "Jump as often as you like. Not flying.", default = false })
     move:toggle({ id = "dahood.antiTrip", label = "Anti trip", desc = "You never fall over. Knocks are still the game's.", default = false })
+    -- Standalone character noclip; distinct from Ragebot noclip and player-only collision.
+    move:toggle({ id = "move.noclip", label = "Movement noclip", desc = "Walk through walls and other collidable obstacles. Independent of Ragebot.", default = false })
     move:toggle({ id = "dahood.noCollide", label = "No player collisions", desc = "Nobody can push or fling you.", default = false })
     move:toggle({ id = "dahood.dodge", label = "Dodge", desc = "A rocket or grenade near: into the void until it bursts.", default = false })
     move:slider({ id = "dahood.dodgeRange", label = "Dodge within", tip = "How close a rocket or grenade gets before you dodge.", min = 8, max = 80, step = 1, default = 28, suffix = " st" })
@@ -39560,6 +39725,7 @@ local function start()
     hitVolume = 60, hitPitch = true, marker = true, markerStyle = "cross",
     markerSize = 16, markerTime = 0.4, markerWorld = true, markerColor = Color3.fromRGB(255, 255, 255), markerHead = Color3.fromRGB(255, 209, 102),
     markerKnock = Color3.fromRGB(255, 84, 84), damage = true, card = true,
+    hitSparks = false, sparkCount = 14, sparkBright = 100, sparkColor = Color3.fromRGB(255, 170, 50),
     -- no real gun-shot samples in a hitsound pack: keep off; mute the game's guns instead (or pick a short click below)
     shotSound = "off", shotVolume = 50, muteGuns = "auto", muteAll = false, muteHit = true,
     oneTapBanner = true, hitGhost = false, hitGhostColor = Color3.fromRGB(255, 80, 120), hitGhostLife = 1.2, ring = false, ringColor = Color3.fromRGB(255, 70, 110) }) do
@@ -39767,6 +39933,60 @@ local function start()
     return view.X * 0.5, view.Y * 0.5, nil
   end
 
+  -- Hit sparks: neon chips that fly off the place that was hit (the head for a headshot, else the body), fall and fade, as the
+  -- footstep sparks do. This client only. The amount and the brightness are the player's; a fast gun cannot fill the world (a cap
+  -- on the chips alive at once). Brightness: under 100% they start see-through and the light is dimmer, over 100% the colour goes
+  -- toward white and the light is stronger.
+  fx.sparkLive = 0
+  function fx.sparks(at)
+    if not (O.hitSparks and typeof(at) == "Vector3") then return end
+    local count = math.clamp(math.floor(tonumber(O.sparkCount) or 14), 1, 60)
+    if fx.sparkLive + count > 300 then return end
+    local bright = math.clamp((tonumber(O.sparkBright) or 100) / 100, 0.05, 2)
+    local color = typeof(O.sparkColor) == "Color3" and O.sparkColor or Color3.fromRGB(255, 170, 50)
+    if bright > 1 then color = color:Lerp(Color3.new(1, 1, 1), math.min(bright - 1, 1) * 0.7) end
+    local dim = bright < 1 and (1 - bright) or 0
+    local folder = Instance.new("Folder")
+    folder.Name = "ECSTASY_HitSparks"
+    local chips, light = {}, nil
+    for index = 1, count do
+      local size = 0.12 + math.random() * 0.1
+      local chip = Instance.new("Part")
+      chip.Anchored, chip.CanCollide, chip.CanQuery, chip.CanTouch, chip.CastShadow = true, false, false, false, false
+      chip.Material, chip.Color, chip.Transparency = Enum.Material.Neon, color, dim
+      chip.Size = Vector3.new(size, size, size)
+      chip.CFrame = CFrame.new(at)
+      chip.Parent = folder
+      local turn = math.random() * math.pi * 2
+      chips[index] = { chip, Vector3.new(math.cos(turn), 0.35 + math.random() * 0.9, math.sin(turn)) * (2.2 + math.random() * 3.4) }
+      if index == 1 then
+        light = Instance.new("PointLight")
+        light.Color, light.Brightness, light.Range = color, 2 * bright, 8 + 6 * bright
+        light.Parent = chip
+      end
+    end
+    folder.Parent = workspace
+    fx.sparkLive += count
+    Motion.tween(0.5, Motion.ease.outCubic, function(p)
+      for _, item in ipairs(chips) do
+        local chip = item[1]
+        if chip.Parent then
+          chip.CFrame = CFrame.new(at + item[2] * p - Vector3.new(0, 3.5 * p * p, 0))
+          chip.Transparency = dim + (1 - dim) * p
+        end
+      end
+      if light and light.Parent then light.Brightness = 2 * bright * (1 - p) end
+    end, function()
+      fx.sparkLive = math.max(0, fx.sparkLive - count)
+      folder:Destroy()
+    end)
+  end
+  -- (the Test button: a burst in front of the camera, with the settings as they are)
+  function fx.sparksTest()
+    local camera = workspace.CurrentCamera
+    if camera then fx.sparks(camera.CFrame.Position + camera.CFrame.LookVector * 12) end
+  end
+
   -- the hit ghost: a see-through copy of the body as it stood when the hit landed, fading where it was
   -- (each part copied on its own, with nothing inside it: no welds, no scripts, nothing that moves)
   function fx.ghost(character)
@@ -39874,6 +40094,7 @@ local function start()
         card.player, card.at = victim, stamp
       end
       local world = placeOf(victim, head)
+      fx.sparks(world)
       local x, y, anchor = screenOf(world)
       if api.O.hudHits then
         local who = victim and victim.Name or "someone"
@@ -40183,11 +40404,17 @@ local function display(page)
   end })
   marks:toggle({ id = "dahood.oneTapBanner", label = "One tap call-out", desc = "ONE TAP on screen when one shot knocks.", default = true })
   marks:toggle({ id = "dahood.damage", label = "Damage numbers", desc = "What each hit took, rising off the body.", default = true })
+  marks:toggle({ id = "dahood.hitSparks", label = "Hit sparks", desc = "Sparks fly off where you hit them: the head for a headshot.", default = false, autoOpen = true, children = function(sub)
+    sub:slider({ id = "dahood.sparkCount", label = "Amount", tip = "How many sparks come off each hit.", min = 1, max = 60, step = 1, default = 14 })
+    sub:slider({ id = "dahood.sparkBright", label = "Brightness", tip = "How bright they glow. Past 100% they go whiter.", min = 10, max = 200, step = 5, default = 100, suffix = "%" })
+    sub:color({ id = "dahood.sparkColor", label = "Colour", tip = "The colour of the sparks.", default = Color3.fromRGB(255, 170, 50) })
+  end })
   marks:button({ id = "dahood.markerTry", label = "Test it", tip = "Shows a hitmarker so you can see it.", text = "Show", bindable = false, run = function()
     if DHfx.onHit then
       DHfx.onHit(false, nil)
       task.delay(0.35, function() if B.alive then DHfx.onHit(true, nil) end end)
     end
+    if DHfx.sparksTest then DHfx.sparksTest() end
   end })
   marks:toggle({ id = "dahood.card", label = "Target card", desc = "Health, armor and gun of who you are hitting.", default = true })
   marks:toggle({ id = "dahood.hitGhost", label = "Hit ghost", desc = "A see-through copy of them where each hit landed.", default = false, children = function(sub)
@@ -44237,6 +44464,8 @@ local function start()
   -- ---------------------------------------------------------------- food
   local function foodItem() return "[" .. tostring(O.healFood) .. "]" end
   local function foodTool()
+    local forced = supply.useFood       -- (.heal eating what it found on you: that one)
+    if forced and forced.Parent then return forced end
     local me = B.character()
     local name = foodItem()
     return (me and me:FindFirstChild(name)) or LP.Backpack:FindFirstChild(name)
@@ -44298,6 +44527,92 @@ local function start()
     end
   end
 
+  -- ---------------------------------------------------------------- .heal
+  -- Armour bought when it is under the Auto armour line, food bought when none is held, then eaten until the health is full. Food
+  -- already on you is used first (the Food setting's kind, then any other); what has to be bought is ONE errand; and if the food is
+  -- used up on the way, or nothing is healing for 8 s, it stops. The food goes back in the bag after.
+  function supply.anyFood()
+    local me, bag = B.character(), LP:FindFirstChildOfClass("Backpack")
+    local order = { tostring(O.healFood) }
+    for _, kind in ipairs(FOODS) do if kind ~= order[1] then order[#order + 1] = kind end end
+    for _, kind in ipairs(order) do
+      local name = "[" .. kind .. "]"
+      local tool = (me and me:FindFirstChild(name)) or (bag and bag:FindFirstChild(name))
+      if tool and tool:IsA("Tool") then return tool end
+    end
+    return nil
+  end
+  function supply.heal()
+    if supply.healing then return false, "already healing" end
+    local me, humanoid = B.character(), B.humanoid()
+    if not (me and humanoid) or humanoid.Health <= 0 then return false, "no body to heal" end
+    if api.flagOf(effects(), "K.O") then return false, "you are knocked out" end
+    local needHealth = humanoid.Health < humanoid.MaxHealth - 0.5
+    local needArmor = api.armorOf(me) < O.armorAt
+    if not (needHealth or needArmor) then return false, "already at full health and armour" end
+    local list, parts = {}, {}
+    if needArmor then
+      local job = armourJob()
+      if job then list[#list + 1] = job; parts[#parts + 1] = "armour" end
+    end
+    local held = needHealth and supply.anyFood() or nil
+    local willEat = held ~= nil
+    if needHealth and not held then
+      local job = foodJob()
+      if job then
+        job.done = function() return supply.anyFood() ~= nil end
+        list[#list + 1] = job; parts[#parts + 1] = job.item; willEat = true
+      end
+    end
+    if #list == 0 and not willEat then
+      return false, needHealth and "no food on you and none to buy (no cash, or no pad)" or "no armour pad found (or not enough cash)"
+    end
+    if #list > 0 and not free() then return false, "busy or not free to shop" end
+    supply.healing = true
+    task.spawn(function()
+      if #list > 0 then errand(list, "heal") end
+      if needHealth and willEat then
+        local began, lastGain, was, rebuys = os.clock(), os.clock(), -1, 0
+        while B.alive and os.clock() - began < 60 do
+          local hum = B.humanoid()
+          if not hum or hum.Health <= 0 or api.flagOf(effects(), "K.O") then break end
+          if hum.Health >= hum.MaxHealth - 0.5 then break end
+          if hum.Health > was + 0.01 then lastGain = os.clock() end
+          was = hum.Health
+          if os.clock() - lastGain > 8 then break end
+          if not api.moving() then
+            local tool = supply.anyFood()
+            if tool then
+              supply.useFood = tool
+              bite()
+            elseif rebuys < 3 then               -- (used up: one more, from the pad)
+              rebuys += 1
+              supply.useFood = nil
+              local job = foodJob()
+              if job and free() then
+                job.done = function() return supply.anyFood() ~= nil end
+                errand({ job }, "heal")
+              else
+                break
+              end
+              lastGain = os.clock()
+            else
+              break
+            end
+          end
+          task.wait(0.1)
+        end
+      end
+      stopEating()
+      supply.useFood = nil
+      supply.healing = false
+    end)
+    local what = #list > 0 and ("buying " .. table.concat(parts, " + ")) or nil
+    local eat = (needHealth and willEat) and ("eating " .. string.gsub(supply.anyFood() and supply.anyFood().Name or tostring(O.healFood), "[%[%]]", "")) or nil
+    if needHealth and not willEat then eat = "no food to eat" end
+    return true, (what and eat) and (what .. ", then " .. eat) or (what or eat or "healing")
+  end
+
   -- ---------------------------------------------------------------- the loop
   local spawnedFor = nil
   local function step()
@@ -44309,7 +44624,7 @@ local function start()
         local job = foodJob()
         if job and free() then task.spawn(errand, { job }, "food") end
       end
-    else
+    elseif not supply.healing then
       stopEating()
     end
     if not free() then return end
