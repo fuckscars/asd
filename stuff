@@ -26791,7 +26791,9 @@ local function start(hub)
     -- 2026-10-31: the sky sniper; 2026-11-01: press
     snipe = true, press = true,
     -- 2026-11-01 night: the ring lure's own switch
-    ringLure = true }) do
+    ringLure = true,
+    -- Optional fast reacquisition after a long freeze followed by a detected position snap.
+    strikeSnap = false, strikeSnapMin = 0.75 }) do
     Config.define("dahood." .. id, default)
     map[id] = "dahood." .. id
   end
@@ -31039,7 +31041,21 @@ local function start(hub)
     -- One that hops is not where it is seen standing for a moment: it is only taken to have stopped
     -- once it has stayed half as long again as it has stayed anywhere lately.
     local shifty = DH.shifty(stays[player], now)
-    local there = seen.present and seen.age >= O.seen and not (shifty ~= nil and seen.age < math.clamp(shifty.hold * 1.5 + 0.1, HAUNT_STILL, HAUNT_STOOD))
+    -- Strike on Snap: only bypass the extra hopper settling delay for a *fresh* detected hop
+    -- whose immediately preceding stay was long enough to look like a freeze. This does not
+    -- claim to know the server's hidden hitbox; it simply tests the newly observed position
+    -- during the short window after the client-side model updates. Off by default.
+    local snapReady = false
+    if O.strikeSnap and shifty then
+      local record = stays[player]
+      local lastHop = record and record.hops[#record.hops]
+      local lastStay = record and record.list[#record.list]
+      local freezeMin = math.clamp(tonumber(O.strikeSnapMin) or 0.75, 0.25, 5)
+      snapReady = lastHop ~= nil and lastStay ~= nil and lastStay[1] == lastHop
+        and lastStay[2] >= freezeMin and now - lastHop <= 0.20
+    end
+    local there = seen.present and seen.age >= O.seen and (snapReady
+      or shifty == nil or seen.age >= math.clamp(shifty.hold * 1.5 + 0.1, HAUNT_STILL, HAUNT_STOOD))
     -- where it comes to when the body shows itself is remembered, from the spot the body showed at
     if lureSpot and now - lureSeen < 1 and (torso.Position - lureSpot).Magnitude <= LURE_SEEN then
       local list = arrivals[player]
@@ -34277,6 +34293,9 @@ local function resolverPage(hub)
       Window.toast({ title = "Resolver reset", text = "Back to the measured numbers.", icon = "radar", time = 2.5 })
     end })
     DH.tuneSliders(core, "core")
+    core:toggle({ id = "dahood.strikeSnap", label = "Strike on snap", desc = "For a target that freezes, then suddenly updates position: bypasses the extra hopper settling wait briefly after that snap. Experimental; the visible position may still differ from the server hitbox.", default = false, children = function(sub)
+      sub:slider({ id = "dahood.strikeSnapMin", label = "Minimum freeze", desc = "How long the target must have stayed still before a snap qualifies.", min = 0.25, max = 5, step = 0.05, default = 0.75, suffix = " s" })
+    end })
     for _, group in ipairs({ { "lure", "Lure", "eye" }, { "ring", "Ring lure", "orbit" }, { "flak", "Flak", "zap" }, { "ambush", "Ambush", "crosshair" },
       { "pounce", "Pounce", "footprints" }, { "press", "Press", "target" }, { "swarm", "Swarm", "gauge" } }) do
       DH.tuneSliders(page:section({ title = group[2], icon = group[3] }), group[1])
@@ -43248,15 +43267,48 @@ local function start()
     end)
     return found
   end
+  -- Da Hood decorates the name above each player's character (for example,
+  -- "[⭐] bel") without changing Roblox Player.Name / DisplayName. The label
+  -- belongs to THAT player's character, not our own PlayerGui or character.
+  -- Scan only that character's descendants; never walk the whole workspace/HUD.
+  local function gameDisplayedMark(player, any)
+    local needles = {}
+    local display = string.lower(tostring(player.DisplayName or ""))
+    local username = string.lower(tostring(player.Name or ""))
+    if #display >= 2 then needles[#needles + 1] = display end
+    if #username >= 2 and username ~= display then needles[#needles + 1] = username end
+    if #needles == 0 then return nil end
+    local okChar, character = pcall(function() return player.Character end)
+    if not okChar or not character then return nil end
+    local okDesc, descendants = pcall(function() return character:GetDescendants() end)
+    if not okDesc or not descendants then return nil end
+    for _, item in ipairs(descendants) do
+      if item:IsA("TextLabel") or item:IsA("TextButton") or item:IsA("TextBox") then
+        local okText, shown = pcall(function() return item.Text end)
+        if okText and type(shown) == "string" and shown ~= "" then
+          local low = string.lower(shown)
+          local belongs = false
+          for _, needle in ipairs(needles) do
+            if string.find(low, needle, 1, true) then belongs = true; break end
+          end
+          if belongs then
+            local cp = markIn(shown, any)
+            if cp then return cp end
+          end
+        end
+      end
+    end
+    return nil
+  end
   local function staffWhy(player)
     if player == LP then return nil end
     if STAFF_IDS[player.UserId] then return "on your list: " .. tostring(STAFF_IDS[player.UserId]) end
     if Config.get("dahood.antiStaffMarks") then
       local any = Config.get("dahood.antiStaffAnyEmoji")
-      local cp = markIn(player.DisplayName, any) or markIn(player.Name, any)
+      local cp = markIn(player.DisplayName, any) or markIn(player.Name, any) or gameDisplayedMark(player, any)
       if cp then
         local ok, glyph = pcall(utf8.char, cp)
-        return "symbol in the name " .. (ok and glyph or string.format("U+%X", cp))
+        return "symbol in the displayed name " .. (ok and glyph or string.format("U+%X", cp))
       end
     end
     local ok, rank = pcall(function() return player:GetRankInGroup(ANTI_STAFF_GROUP) end)
@@ -43295,11 +43347,52 @@ local function start()
       pcall(function() LP:Kick("Anti Staff: " .. who .. " is in the server.") end)
     end))
   end
-  local function staffSweep()
-    for _, player in ipairs(Players:GetPlayers()) do staffCheck(player) end
+  local staffWatched = {}
+  local function watchStaffCharacter(player)
+    if staffWatched[player] then return end
+    staffWatched[player] = true
+    B.connect(player.CharacterAdded, function()
+      -- The overhead name is created with/after the character. Check once after
+      -- it has had time to replicate; no repeating scan or polling loop.
+      task.delay(3, function()
+        if B.alive and Config.get("dahood.antiStaff") and not report.gone and player.Parent then
+          staffCheck(player)
+        end
+      end)
+    end, "dahood.antistaff.character." .. tostring(player.UserId))
   end
-  B.connect(Players.PlayerAdded, staffCheck, "dahood.antistaff.join")
-  Config.on("dahood.antiStaff", function(on) if on then staffSweep() end end, true)
+  local function staffSweep()
+    for _, player in ipairs(Players:GetPlayers()) do
+      watchStaffCharacter(player)
+      staffCheck(player)
+    end
+  end
+  B.connect(Players.PlayerAdded, function(player)
+    watchStaffCharacter(player)
+    staffCheck(player)
+    -- Da Hood sometimes builds its decorated player label shortly after join.
+    -- One delayed retry catches that without repeatedly walking the whole HUD.
+    task.delay(5, function()
+      if B.alive and Config.get("dahood.antiStaff") and not report.gone then
+        staffSeenAt[player] = nil
+        staffCheck(player)
+      end
+    end)
+  end, "dahood.antistaff.join")
+  Config.on("dahood.antiStaff", function(on)
+    if on then
+      staffSweep()
+      -- One delayed pass for game UI that has not replicated at toggle time.
+      task.delay(5, function()
+        if B.alive and Config.get("dahood.antiStaff") and not report.gone then
+          for _, player in ipairs(Players:GetPlayers()) do
+            staffSeenAt[player] = nil
+            staffCheck(player)
+          end
+        end
+      end)
+    end
+  end, true)
 
   B.onUnload:connect(function()
     drop()
