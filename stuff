@@ -37477,6 +37477,11 @@ define({ "stop" }, { ctl = true, help = "stop: stop every task (ragebot, void, c
     if B.DaHood and B.DaHood.social and B.DaHood.social.stop then pcall(B.DaHood.social.stop) end
     -- revenge / aimed / shot-at grudges and any fight back that was waiting: over with the rest
     if DH.who and DH.who.clear then pcall(DH.who.clear) end
+    -- .stop must also disable the listeners that can create new grudges. Clearing only the
+    -- current list while Bodyguard/Revenge remains enabled lets the next damage event add them back.
+    for _, flag in ipairs({ "dahood.bodyguard", "dahood.revenge", "dahood.aimed", "dahood.shotAt" }) do
+      pcall(function() Config.set(flag, false) end)
+    end
     local api = DH.api
     if api and api.release then pcall(api.release, nil, true, true) end
     if api and api.pin then pcall(api.pin, nil) end
