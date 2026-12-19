@@ -44184,7 +44184,7 @@ local DH = B.DaHood
 local CLICK_GAP = 0.135      -- s between clicks on one pad (the server takes one each 0.125 s)
 local SETTLE = 0.05          -- s on top of the lag before the first click counts (arrived: 0.17 s and after bought)
 local ANSWER = 0.7           -- s to wait for a purchase to show before clicking again
-local BITE = 1.48            -- s between bites of food
+local BITE = 0.8             -- s between bites of food (was 1.48: a real click eats about twice as fast, 2026-12-19; if bites start doing nothing, raise it)
 local MASKS = { "Surgeon", "Ninja", "Hockey", "Skull", "Paintball", "Pumpkin", "Riot", "Breathing" }
 local FOODS = { "Taco", "Pizza", "Hamburger", "Chicken", "Donut", "Lettuce", "Popcorn", "HotDog", "Meat", "IceCream", "Popsicle" }
 
