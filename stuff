@@ -34037,6 +34037,80 @@ local function unnamedTargets(box)
     end
     DH.onTargets:fire()
   end })
+  -- Crew whitelist: paste a crew (group) id and press enter, and everyone in that crew goes on the whitelist above, and so
+  -- does anyone from it who joins later. Enter the same id again to stop (the ones already on the list stay on it).
+  -- A player is "in" a crew when the game's own crew value on them says so, or they are in the group of that id.
+  local crews = {}
+  for _, id in ipairs(Config.define("dahood.crewWhite", {})) do if type(id) == "number" then crews[#crews + 1] = id end end
+  local crewLabel
+  local function showCrews()
+    if not crewLabel then return end
+    local parts = {}
+    for _, id in ipairs(crews) do parts[#parts + 1] = tostring(id) end
+    crewLabel.set(#parts > 0 and ("crews: " .. table.concat(parts, ", ")) or "crews: --")
+  end
+  local function saveCrews() Config.set("dahood.crewWhite", crews); showCrews() end
+  local function inCrew(player, id)
+    local data = player:FindFirstChild("DataFolder")
+    local info = data and data:FindFirstChild("Information")
+    local value = info and info:FindFirstChild("Crew")
+    if value and tostring(value.Value) == tostring(id) then return true end
+    local ok, yes = pcall(function() return player:IsInGroup(id) end)
+    return ok and yes == true
+  end
+  -- (whitelists one player if they are in any listed crew; true when they got whitelisted just now)
+  local function crewCheck(player, only)
+    local entry = B.Roster and B.Roster.byPlayer[player]
+    if not entry or spared(player) then return false end
+    for _, id in ipairs(only and { only } or crews) do
+      if inCrew(player, id) then
+        B.Roster.setFriend(entry, true)
+        DH.mark(player, false)
+        return true
+      end
+    end
+    return false
+  end
+  local function addCrew(id)
+    task.spawn(B.safe("dahood.crewwhite", function()
+      local added = 0
+      for _, player in ipairs(others()) do
+        if crewCheck(player, id) then added = added + 1 end
+      end
+      DH.onTargets:fire()
+      B.Window.toast({ title = "Crew " .. id, text = added > 0 and (added .. " whitelisted") or "nobody in this server is in it right now (anyone from it who joins is whitelisted)", icon = "shield-check" })
+    end))
+  end
+  local crewField = box:field("crew id, then enter", nil)
+  crewLabel = box:label("")
+  showCrews()
+  if crewField and crewField.FocusLost then
+    crewField.FocusLost:Connect(B.safe("dahood.crewfield", function(enter)
+      if not enter then return end
+      local id = tonumber(string.match(crewField.Text or "", "%d+"))
+      crewField.Text = ""
+      if not id then B.Window.toast({ title = "Crew id", text = "paste the number of the crew (its group id)", icon = "triangle-alert" }); return end
+      local at = table.find(crews, id)
+      if at then
+        table.remove(crews, at); saveCrews()
+        B.Window.toast({ title = "Crew " .. id, text = "no longer whitelisted on join", icon = "shield" })
+      else
+        crews[#crews + 1] = id; saveCrews(); addCrew(id)
+      end
+    end))
+  end
+  B.connect(S.Players.PlayerAdded, function(player)
+    if #crews == 0 then return end
+    task.spawn(B.safe("dahood.crewjoin", function()
+      for _ = 1, 20 do
+        if not player.Parent then return end
+        if B.Roster and B.Roster.byPlayer[player] then break end
+        task.wait(0.5)
+      end
+      player:WaitForChild("DataFolder", 6)
+      if player.Parent and crewCheck(player) then DH.onTargets:fire() end
+    end))
+  end, "dahood.crewwhite.joined")
   box:toggle({ id = "dahood.everyone", label = "Everyone", desc = "Every player but the whitelist." })
   box:slider({ id = "dahood.zone", label = "Zone", desc = "Within this of where you stood. 0: off.", min = 0, max = 5000, step = 10, default = 0, curve = 2, suffix = " st" })
   local result = box:label("result: --")
@@ -34059,6 +34133,7 @@ local function unnamedTargets(box)
       local entry = B.Roster and B.Roster.byPlayer[player]
       if entry and spared(player) then B.Roster.setFriend(entry, false) end
     end
+    table.clear(crews); saveCrews()
     DH.onTargets:fire()
   end }, { "clear targets", function() DH.clearMarks() end })
   box:pair({ "mark who you look at", function() DH.markLooked() end }, { "mark nearest", function() DH.markNearest() end })
@@ -38630,7 +38705,7 @@ function chat.standStart()
 end
 
 -- ---------------------------------------------------------------- protect
--- .protect [names]: someone hurts a stand owner (no name) or a player named here, and this body kills them (knock, then stomp).
+-- .protect [names]: someone hurts a stand owner (no name) or a player named here, and this body knocks them (no stomp; from under the floor after .under).
 -- Who did it is read the way revenge reads it: the game's name for who hit last (BodyEffects.LastDamager), waited for a moment,
 -- and a name it left over from before is taken only if they were shooting just now or stand close enough to have swung.
 local PROTECT_SETTLE, PROTECT_BEARS, PROTECT_MELEE, PROTECT_AGAIN = 0.2, 0.8, 12, 10
@@ -38664,7 +38739,7 @@ local function protectStart(attacker)
   protectedAt[attacker.UserId] = os.clock()
   -- (a shop run, auto armour for one, has the body: it is told to stop, and the kill is tried again in a moment)
   if DH.errand and DH.supply then DH.supply.abort = true end
-  local started, reason = DH.runJob("kill", attacker, { label = "protect", limit = 40 })
+  local started, reason = cmdJob("knock", attacker, { label = "protect", limit = 15 })
   if started then
     jobs[DH.job] = true
     protectWant[attacker.UserId] = nil
@@ -38734,7 +38809,7 @@ function chat.protectStart()
   end
   B.connect(S.RunService.Heartbeat, protectTick, "dahood.protect")
 end
-define({ "protect" }, { help = "protect [names|off]: knock out and stomp whoever hurts them (no name: the stand's owners; off: stop)",
+define({ "protect" }, { help = "protect [names|off]: knock whoever hurts them (no name: the stand's owners; off: stop). No stomp",
   run = function(argument, sender)
     local word = lower(argument)
     if word == "off" or word == "false" or word == "stop" then
