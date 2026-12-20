@@ -6640,9 +6640,9 @@ do -- 13_picker.lua
 -- ============================================================================
 --  13 picker   the first launch: which look to open in
 --
---  Every time the hub runs, once the intro is done, four cards fade in: Ecstasy,
---  Novoline, Unnamed and Vaderpaste, each with a small drawing of what it looks
---  like. A click (or 1, 2, 3, 4) opens that one. The last one picked is lit.
+--  Every time the hub runs, once the intro is done, two cards fade in: Ecstasy
+--  and Vaderpaste, each with a small drawing of what it looks
+--  like. A click (or 1, 2) opens that one. The last one picked is lit.
 --  Settings > Ask which menu at launch turns the question off.
 -- ============================================================================
 local S, util, Motion, Config = B.S, B.util, B.Motion, B.Config
@@ -6654,8 +6654,7 @@ local rgb = Color3.fromRGB
 local INK, SOFT, FAINT = rgb(245, 244, 239), rgb(170, 170, 180), rgb(110, 110, 120)
 local LOOKS = {
   { id = "based", name = "Ecstasy", line = "Glass, a sidebar, and motion everywhere.", accent = rgb(159, 140, 255) },
-  { id = "novoline", name = "Novoline", line = "A dock at the bottom. A panel rises from it.", accent = rgb(230, 30, 30) },
-  { id = "unnamed", name = "Unnamed", line = "Compact and classic, with pixel letters.", accent = rgb(32, 98, 255) },
+  -- (Novoline and Unnamed are left out of the question for now: they are not finished. Put their lines back to ask about them again)
   { id = "vaderpaste", name = "Vaderpaste", line = "Grey frames, a glowing line, tabs across the top.", accent = rgb(100, 100, 255) },
 }
 
@@ -8663,7 +8662,7 @@ local function valid(entry, camPos)
   if not entry.alive or not entry.root or not entry.root.Parent then return false end
   if Roster.isHidden(entry) then return false end
   if O.teamCheck and not Roster.isEnemy(entry) then return false end
-  if O.ignoreFriends and Roster.isFriend(entry) then return false end
+  if Roster.isFriend(entry) then return false end
   if O.skipShielded and entry.shielded then return false end
   if O.onlyMarked and Roster.anyTargets() and not Roster.isTarget(entry) then return false end
   return O.range >= FAR or (entry.root.Position - camPos).Magnitude <= O.range
@@ -11972,9 +11971,53 @@ local function shown()
   return B.LP.Character
 end
 Self.shown = shown
+
+-- The real Korblox leg (asset 139607718), fetched once and kept as parts to copy: R15 limbs by name (RightUpperLeg, RightLowerLeg,
+-- RightFoot), and for R6 the "Right Leg" mesh, which an old package holds as a CharacterMesh (a mesh id and a texture id: made into a
+-- part that shows them). nil while it loads or after it failed (the stand-in bone is worn then).
+local KORBLOX_ID = 139607718
+local dress
+function Self.korbloxTemplates()
+  local state = Self.korbloxState
+  if state == nil then
+    Self.korbloxState = "loading"
+    task.spawn(function()
+      local found, best = {}, {}
+      local ok, objects = pcall(function() return game:GetObjects("rbxassetid://" .. KORBLOX_ID) end)
+      if ok and type(objects) == "table" then
+        local function visit(item, preferred)
+          preferred = preferred or item.Name == "R15ArtistIntent"
+          local name = item.Name
+          if table.find(RIGHT_LEG, name) and (item:IsA("MeshPart") or (item:IsA("BasePart") and item:FindFirstChildOfClass("SpecialMesh"))) then
+            -- (the artist's own R15 shapes before the fixed ones, else the first seen)
+            if not found[name] or (preferred and not best[name]) then found[name] = item; best[name] = preferred or nil end
+          elseif item:IsA("CharacterMesh") and item.BodyPart == Enum.BodyPart.RightLeg and tostring(item.MeshId) ~= "0" and tostring(item.MeshId) ~= "" and not found["Right Leg"] then
+            local piece = Instance.new("Part")
+            piece.Size = Vector3.new(1, 2, 1)
+            local mesh = Instance.new("SpecialMesh")
+            mesh.MeshType = Enum.MeshType.FileMesh
+            mesh.MeshId = "rbxassetid://" .. tostring(item.MeshId)
+            if tostring(item.BaseTextureId) ~= "0" and tostring(item.BaseTextureId) ~= "" then mesh.TextureId = "rbxassetid://" .. tostring(item.BaseTextureId) end
+            mesh.Parent = piece
+            found["Right Leg"] = piece
+          end
+          for _, child in ipairs(item:GetChildren()) do visit(child, preferred) end
+        end
+        for _, object in ipairs(objects) do visit(object, false) end
+      end
+      Self.korbloxState = next(found) ~= nil and found or false
+      if Self.korbloxState == false then
+        pcall(function() B.Window.toast({ title = "Korblox", text = "The leg could not be loaded (no GetObjects, or the asset is gone). A plain dark leg is shown.", icon = "triangle-alert", tone = "warn" }) end)
+      end
+      pcall(Self.body)
+    end)
+    return nil
+  end
+  if type(state) == "table" then return state end
+  return nil
+end
 -- The body, made to look as asked. Safe to run again and again: what is already so is left alone
 -- (run each second, for a part or a hat the game swaps in).
-local dress
 function Self.body()
   for _, character in ipairs(bodies()) do dress(character) end
 end
@@ -11991,16 +12034,36 @@ dress = function(character)
   end
   -- the right leg, swapped for a slim dark one: a bone welded inside each part of it, so it bends at the knee
   if o.korblox then
+    local real = Self.korbloxTemplates()
     for _, name in ipairs(RIGHT_LEG) do
       local leg = character:FindFirstChild(name)
       if leg and leg:IsA("BasePart") then
         set(leg, "Transparency", 1)
+        local template = real and real[name]
         local piece = Self.bones[leg]
-        if name ~= "RightFoot" and not (piece and piece.Parent) then
-          piece = part("Part", { Name = "ECSTASY_Korblox", CanCollide = false, CanQuery = false, CanTouch = false, Massless = true, CastShadow = false,
-            Size = Vector3.new(0.32, math.max(leg.Size.Y * 0.98, 0.4), 0.32), Material = Enum.Material.SmoothPlastic, Color = BONE }, character)
-          part("Weld", { Part0 = leg, Part1 = piece }, piece)
-          Self.bones[leg] = piece
+        -- (the stand-in bone, worn while the real leg loaded, goes once it has)
+        if piece and piece.Parent and template and piece:GetAttribute("EcstasyReal") ~= true then piece:Destroy(); piece = nil end
+        if not (piece and piece.Parent) then
+          if template then
+            piece = template:Clone()
+            for _, item in ipairs(piece:GetDescendants()) do
+              if item:IsA("LuaSourceContainer") or item:IsA("JointInstance") or item:IsA("WeldConstraint") or item:IsA("Humanoid") then item:Destroy() end
+            end
+            piece.Name = "ECSTASY_Korblox"
+            piece.Anchored, piece.CanCollide, piece.CanQuery, piece.CanTouch, piece.CastShadow, piece.Massless = false, false, false, false, false, true
+            piece.Transparency = 0
+            piece.Size = leg.Size
+            piece.CFrame = leg.CFrame
+            piece:SetAttribute("EcstasyReal", true)
+            piece.Parent = character
+            part("Weld", { Part0 = leg, Part1 = piece }, piece)
+            Self.bones[leg] = piece
+          elseif name ~= "RightFoot" then
+            piece = part("Part", { Name = "ECSTASY_Korblox", CanCollide = false, CanQuery = false, CanTouch = false, Massless = true, CastShadow = false,
+              Size = Vector3.new(0.32, math.max(leg.Size.Y * 0.98, 0.4), 0.32), Material = Enum.Material.SmoothPlastic, Color = BONE }, character)
+            part("Weld", { Part0 = leg, Part1 = piece }, piece)
+            Self.bones[leg] = piece
+          end
         end
       end
     end
@@ -36895,6 +36958,14 @@ local DH = B.DaHood
 local PREFIX = "."
 local chat = { controllers = {}, ran = 0, heard = {}, auto = {}, autoStarted = false }
 DH.chat = chat
+-- The stand: this body follows its owners about, hovering behind, and takes their commands (see "the stand" below).
+-- owners: the user ids in the order they were added; the first one who is in the game and alive is the one followed.
+chat.stand = { owners = {} }
+-- commands that stay with whoever runs this script, even for a stand's owner
+local SELF_ONLY = { whitelist = true, blacklist = true, view = true, unview = true, standowner = true, standremove = true }
+function chat.isStandOwner(userId)
+  return userId ~= nil and table.find(chat.stand.owners, userId) ~= nil
+end
 
 local function lower(value) return string.lower(tostring(value or "")) end
 
@@ -37989,7 +38060,8 @@ define({ "cmds", "help" }, { help = "cmds: list these",
   run = function(_, sender)
     local lines = {}
     for _, spec in ipairs(order) do
-      if spec.help and (sender == B.LP or spec.ctl) then lines[#lines + 1] = PREFIX .. spec.help end
+      local allowed = sender == B.LP or spec.ctl or (sender ~= nil and chat.isStandOwner(sender.UserId) and not SELF_ONLY[spec.name])
+      if spec.help and allowed then lines[#lines + 1] = PREFIX .. spec.help end
     end
     -- two notes: a long list is cut into pieces that fit
     local group, count = {}, 0
@@ -38335,7 +38407,10 @@ local function watchAdd(kind, label)
   local other = kind == "save" and "revive" or "save"
   return function(argument, sender)
     local list, missed
-    if lower(argument) == "" then
+    if lower(argument) == "" and sender and sender ~= B.LP and chat.isStandOwner(sender.UserId) then
+      -- (the stand's owner with no name: themselves)
+      list, missed = { sender }, {}
+    elseif lower(argument) == "" then
       local who = nearestDown()
       if not who then return false, label, "No one is down. " .. PREFIX .. label .. " <names>" end
       list, missed = { who }, {}
@@ -38402,6 +38477,303 @@ define({ "arevive" }, { run = watchAdd("revive", "arevive"), help = "arevive [na
 define({ "aremove", "ar" }, { ctl = true, run = watchRemove("save", "aremove"), help = "aremove (ar) [names]: off the asave list (none: everyone)" })
 define({ "astop" }, { ctl = true, run = watchRemove("revive", "astop"), help = "astop [names]: off the arevive list (none: everyone)" })
 
+
+-- ---------------------------------------------------------------- the stand
+-- .standowner <name> (on the alt): that player owns this body. It hovers behind them, a little to the side and up, in the hover pose
+-- the flight uses (R15), keeps up with them wherever they go, and does what they type like a .cadd'd controller does, and more: all
+-- of the commands but the ones that stay with whoever runs this (whitelist, blacklist, view, the stand's own). Several owners can be
+-- added; the first one in the game is the one it follows. .standremove <name> (or all) lets one go.
+local stand = chat.stand
+local function saveStand()
+  Config.set("dahood.standOwners", table.clone(stand.owners))
+end
+local function standNames()
+  local out = {}
+  for _, userId in ipairs(stand.owners) do
+    local player = S.Players:GetPlayerByUserId(userId)
+    out[#out + 1] = player and player.Name or ("id " .. userId)
+  end
+  return out
+end
+define({ "standowner" }, { help = "standowner <name>: they own this stand: it follows them, hovering behind, and takes their commands",
+  run = function(argument, sender)
+    return one(argument, sender, "standowner", function(who)
+      if who == B.LP then return false, "that is you" end
+      if chat.isStandOwner(who.UserId) then return false, describe(who) .. " already is" end
+      stand.owners[#stand.owners + 1] = who.UserId
+      saveStand()
+      return true
+    end)
+  end })
+define({ "standremove" }, { help = "standremove <name>|all: they no longer own this stand",
+  run = function(argument, sender)
+    if lower(argument) == "all" then
+      local count = #stand.owners
+      table.clear(stand.owners)
+      saveStand()
+      return count > 0, "standremove", count > 0 and "no owners left" or "there were none", count > 0 and "good" or "warn"
+    end
+    return one(argument, sender, "standremove", function(who)
+      local at = table.find(stand.owners, who.UserId)
+      if not at then return false, describe(who) .. " was not an owner" end
+      table.remove(stand.owners, at)
+      saveStand()
+      return true
+    end)
+  end })
+
+-- the one to follow: the first owner in the game with a body that is alive
+local function standOwnerBody()
+  for _, userId in ipairs(stand.owners) do
+    local player = S.Players:GetPlayerByUserId(userId)
+    local character = player and player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if root and humanoid and humanoid.Health > 0 and character:FindFirstChild("FULLY_LOADED_CHAR") then return player, root end
+  end
+end
+-- is something else in charge of this body: the ragebot, a job, a shop run, a save, the void, flight, a knock-out, a seat?
+local function standYields(humanoid, character)
+  if DH.on or DH.job or DH.hiding or DH.farming or DH.errand or (DH.supply and DH.supply.busy) then return true end
+  if chat.aid or chat.troll or (chat.stompAll and chat.stompAll.running) then return true end
+  local api = DH.api
+  if api then
+    if api.moving and api.moving() then return true end
+    local ok, down = pcall(function()
+      local effects = api.effectsOf(character)
+      return api.flagOf(effects, "K.O") or api.flagOf(effects, "Dead")
+    end)
+    if ok and down then return true end
+  end
+  local flight = B.Flight and B.Flight.state
+  if flight == "flying" or flight == "charging" or flight == "landing" then return true end
+  if humanoid.SeatPart or humanoid.Health <= 0 then return true end
+  return false
+end
+
+local STAND_AT = Vector3.new(3, 1.9, 5)    -- right, up, behind the owner
+local STAND_SNAP = 70                       -- studs away: it is there at once, not flown to
+local standHum, standTrack, standSince
+local function standPoseKey()
+  local picked = Config.get("fly.idles")
+  local key = type(picked) == "table" and picked[1] or "a"
+  return ({ a = "idle", b = "idle2", c = "idle3", d = "idle4" })[key] or "idle"
+end
+local function standAnimate(humanoid, on)
+  if not on then
+    if standTrack then pcall(function() standTrack:Stop(0.3) end) end
+    standTrack = nil
+    return
+  end
+  if standTrack and standTrack.IsPlaying then return end
+  if humanoid.RigType ~= Enum.HumanoidRigType.R15 then return end
+  local ids = B.Flight and B.Flight.ANIMS
+  local id = ids and ids[standPoseKey()]
+  local animator = humanoid:FindFirstChildOfClass("Animator")
+  if not (id and animator) then return end
+  local animation = Instance.new("Animation")
+  animation.AnimationId = "rbxassetid://" .. id
+  local ok, track = pcall(function() return animator:LoadAnimation(animation) end)
+  if ok and track then
+    track.Priority = Enum.AnimationPriority.Action4
+    track.Looped = true
+    standTrack = track
+    pcall(function() track:Play(0.3) end)
+  end
+end
+local function standLetGo(humanoid)
+  standAnimate(humanoid, false)
+  if humanoid and humanoid.Parent then
+    -- (what holding it up here turned off: back as it was)
+    pcall(function()
+      humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, Config.get("dahood.antiSit") ~= true)
+      humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+      humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+    end)
+  end
+  standHum, standSince = nil, nil
+end
+function chat.standStart()
+  local saved = Config.get("dahood.standOwners")
+  table.clear(stand.owners)
+  for _, userId in ipairs(type(saved) == "table" and saved or {}) do
+    if type(userId) == "number" then stand.owners[#stand.owners + 1] = userId end
+  end
+  B.connect(S.RunService.Heartbeat, function(dt)
+    local character = B.character()
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local owner, ownerRoot
+    if #stand.owners > 0 then owner, ownerRoot = standOwnerBody() end
+    if not (humanoid and root and owner and ownerRoot) or standYields(humanoid, character) then
+      if standHum then standLetGo(standHum) end
+      return
+    end
+    local resumed = false
+    if standHum ~= humanoid then
+      if standHum then standLetGo(standHum) end
+      standHum, standSince = humanoid, os.clock()
+      resumed = true     -- (back after a job, a shop run, the void: straight to its place if it is not close)
+    end
+    if DH.steady then pcall(DH.steady, humanoid) end
+    standAnimate(humanoid, true)
+    local t = os.clock() - standSince
+    local goal = ownerRoot.CFrame * CFrame.new(STAND_AT + Vector3.new(0, math.sin(t * 1.8) * 0.35, 0))
+    local from = root.CFrame
+    local away = (from.Position - goal.Position).Magnitude
+    local far = away > STAND_SNAP or (resumed and away > 12)
+    root.CFrame = far and goal or from:Lerp(goal, 1 - math.exp(-dt * 9))
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+  end, "dahood.stand")
+  B.onUnload:connect(function() if standHum then standLetGo(standHum) end end)
+end
+
+-- ---------------------------------------------------------------- protect
+-- .protect [names]: someone hurts a stand owner (no name) or a player named here, and this body kills them (knock, then stomp).
+-- Who did it is read the way revenge reads it: the game's name for who hit last (BodyEffects.LastDamager), waited for a moment,
+-- and a name it left over from before is taken only if they were shooting just now or stand close enough to have swung.
+local PROTECT_SETTLE, PROTECT_BEARS, PROTECT_MELEE, PROTECT_AGAIN = 0.2, 0.8, 12, 10
+local protectList = {}       -- players named with .protect <name>, besides the stand's owners
+local function protectedIds()
+  local out, seen = {}, {}
+  for _, list in ipairs({ stand.owners, protectList }) do
+    for _, userId in ipairs(list) do
+      if not seen[userId] then seen[userId] = true; out[#out + 1] = userId end
+    end
+  end
+  return out
+end
+local function saveProtect() Config.set("dahood.protectList", table.clone(protectList)) end
+local watchOwner = {}        -- per protected player's user id: { life = health + armor, lossAt, seen }
+local protectedAt = {}       -- per attacker's user id: when a knock on them was last started
+local protectWant = {}       -- attackers waiting for the body to be free: userId -> { player, until }
+local function protectBears(attacker, victimRoot)
+  local character = attacker.Character
+  if not character then return false end
+  local stamp = character:GetAttribute("LastGunShotAt")
+  if type(stamp) == "number" and workspace:GetServerTimeNow() - stamp < PROTECT_BEARS then return true end
+  local root = character:FindFirstChild("HumanoidRootPart")
+  return root ~= nil and victimRoot ~= nil and (root.Position - victimRoot.Position).Magnitude <= PROTECT_MELEE
+end
+local function protectStart(attacker)
+  if not (attacker and attacker.Parent) or attacker == B.LP or chat.isStandOwner(attacker.UserId) or table.find(protectList, attacker.UserId) then return end
+  local ok, why = fair(attacker)
+  if not ok then return end
+  if DH.stateOf(attacker) ~= "up" then return end
+  protectedAt[attacker.UserId] = os.clock()
+  -- (a shop run, auto armour for one, has the body: it is told to stop, and the kill is tried again in a moment)
+  if DH.errand and DH.supply then DH.supply.abort = true end
+  local started, reason = DH.runJob("kill", attacker, { label = "protect", limit = 40 })
+  if started then
+    jobs[DH.job] = true
+    protectWant[attacker.UserId] = nil
+  else
+    -- (the body is busy: tried again for a few seconds)
+    protectWant[attacker.UserId] = { player = attacker, untilAt = os.clock() + 15, nextAt = os.clock() + 0.25 }
+    if reason then protectedAt[attacker.UserId] = nil end
+  end
+end
+local function protectTick()
+  local ids = protectedIds()
+  if Config.get("dahood.standProtect") ~= true or #ids == 0 then
+    table.clear(watchOwner); table.clear(protectWant)
+    DH.protectPending = false
+    return
+  end
+  local api, now = DH.api, os.clock()
+  if not api then return end
+  for _, userId in ipairs(ids) do
+    local player = S.Players:GetPlayerByUserId(userId)
+    local character = player and player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local effects = character and api.effectsOf(character)
+    local entry = watchOwner[userId]
+    if not (humanoid and root and effects) then
+      watchOwner[userId] = nil
+    else
+      local life = math.max(humanoid.Health, 0) + api.armorOf(character)
+      local named = effects:FindFirstChild("LastDamager")
+      local value = named and named.Value
+      if not entry or entry.character ~= character then
+        entry = { character = character, life = life }
+        watchOwner[userId] = entry
+      end
+      if life < entry.life - 0.5 and not entry.lossAt then
+        entry.lossAt, entry.seen = now, value      -- (the name the game had when the loss was seen: the LAST hit's)
+      end
+      entry.life = life
+      if entry.lossAt then
+        local attacker = typeof(value) == "Instance" and S.Players:GetPlayerFromCharacter(value) or nil
+        if attacker and value ~= entry.seen then
+          entry.lossAt = nil
+          if now - (protectedAt[attacker.UserId] or -math.huge) > PROTECT_AGAIN then protectStart(attacker) end
+        elseif now - entry.lossAt > PROTECT_SETTLE then
+          entry.lossAt = nil
+          if attacker and protectBears(attacker, root) and now - (protectedAt[attacker.UserId] or -math.huge) > PROTECT_AGAIN then protectStart(attacker) end
+        end
+      end
+    end
+  end
+  for userId, want in pairs(protectWant) do
+    if now > want.untilAt or not want.player.Parent or DH.stateOf(want.player) ~= "up" then
+      protectWant[userId] = nil
+    elseif now >= want.nextAt then
+      want.nextAt = now + 0.25
+      protectStart(want.player)
+    end
+  end
+  DH.protectPending = next(protectWant) ~= nil
+end
+function chat.protectStart()
+  table.clear(protectList)
+  local saved = Config.get("dahood.protectList")
+  for _, userId in ipairs(type(saved) == "table" and saved or {}) do
+    if type(userId) == "number" then protectList[#protectList + 1] = userId end
+  end
+  B.connect(S.RunService.Heartbeat, protectTick, "dahood.protect")
+end
+define({ "protect" }, { help = "protect [names|off]: knock out and stomp whoever hurts them (no name: the stand's owners; off: stop)",
+  run = function(argument, sender)
+    local word = lower(argument)
+    if word == "off" or word == "false" or word == "stop" then
+      Config.set("dahood.standProtect", false)
+      table.clear(protectWant)
+      return true, "protect off", "no longer protecting", "good"
+    end
+    local lines, ok = {}, true
+    if word ~= "" and word ~= "on" then
+      local list, missed = findAll(argument, sender)
+      if #list == 0 then return false, "protect", "No one here matches \"" .. argument .. "\"" end
+      local added = {}
+      for _, player in ipairs(list) do
+        if player == B.LP then
+          lines[#lines + 1] = "not me"
+        elseif not chat.isStandOwner(player.UserId) and not table.find(protectList, player.UserId) then
+          protectList[#protectList + 1] = player.UserId
+          added[#added + 1] = player.DisplayName
+        end
+      end
+      if #added > 0 then saveProtect(); lines[#lines + 1] = "protecting: " .. table.concat(added, ", ") end
+      if #missed > 0 then lines[#lines + 1] = "no match: " .. table.concat(missed, ", "); ok = false end
+    end
+    Config.set("dahood.standProtect", true)
+    if #protectedIds() == 0 then lines[#lines + 1] = "nobody to protect yet: .standowner <name>, or .protect <name>"; ok = false end
+    if #lines == 0 then lines[1] = "protecting the stand's owners" end
+    return true, "protect on", table.concat(lines, "\n"), ok and "good" or "warn"
+  end })
+define({ "unprotect" }, { help = "unprotect <name>: no longer protect them (a stand owner stays protected: .protect off stops it all)",
+  run = function(argument, sender)
+    return one(argument, sender, "unprotect", function(who)
+      local at = table.find(protectList, who.UserId)
+      if not at then return false, describe(who) .. " was not on the list" end
+      table.remove(protectList, at)
+      saveProtect()
+      return true
+    end)
+  end })
+
 -- ---------------------------------------------------------------- running one
 local function handle(userId, message, src)
   if type(message) ~= "string" or string.sub(message, 1, #PREFIX) ~= PREFIX then return end
@@ -38409,7 +38781,8 @@ local function handle(userId, message, src)
   if O and O.on == false then return end
   local sender = S.Players:GetPlayerByUserId(userId)
   local mine = userId == B.LP.UserId
-  if not mine and not (O and O.control ~= false and chat.controllers[userId]) then return end
+  local owner = chat.isStandOwner(userId)
+  if not mine and not (O and O.control ~= false and (chat.controllers[userId] or owner)) then return end
   local word, argument = string.match(message, "^" .. string.gsub(PREFIX, "%p", "%%%0") .. "(%S+)%s*(.-)%s*$")
   if not word then return end
   local spec = commands[lower(word)]
@@ -38426,7 +38799,7 @@ local function handle(userId, message, src)
   chat.heard[key] = { src = src, at = now }
   for other, entry in pairs(chat.heard) do if now - entry.at > 30 then chat.heard[other] = nil end end
   if not mine then
-    if not spec.ctl then return end
+    if not (spec.ctl or (owner and not SELF_ONLY[spec.name])) then return end
     if chat.coolFor and now - chat.coolFor < 0.33 then return end
     chat.coolFor = now
   end
@@ -38450,6 +38823,9 @@ local function start()
   Config.define("dahood.chatNoteTime", 3.5)
   Config.define("dahood.chatControl", true)
   Config.define("dahood.chatControllers", {})
+  Config.define("dahood.standOwners", {})
+  Config.define("dahood.standProtect", false)
+  Config.define("dahood.protectList", {})
   Config.define("dahood.unknock", true)
   chat.options = Config.mirror({ on = "dahood.chatCmds", notes = "dahood.chatNotes", noteTime = "dahood.chatNoteTime", control = "dahood.chatControl" })
   chat.onControllers = B.Signal.new()
@@ -38457,6 +38833,12 @@ local function start()
   for _, userId in ipairs(Config.get("dahood.chatControllers") or {}) do
     if type(userId) == "number" then chat.controllers[userId] = true end
   end
+
+  -- (each on its own: a fault in the stand must never stop the rest of this from running, the chat listeners are below)
+  local okStand, standFault = pcall(chat.standStart)
+  if not okStand then B.fault("dahood.stand", standFault) end
+  local okProtect, protectFault = pcall(chat.protectStart)
+  if not okProtect then B.fault("dahood.protect", protectFault) end
 
   -- a bring or a stomp started from chat says how it ended (DH.onJob is made when Da Hood starts, so it is wired here)
   if DH.onJob then
@@ -38552,7 +38934,7 @@ local function player(page)
     local names = chat.names()
     line.set(#names == 0 and "Nobody yet. .cadd <name> adds one, .cremove <name> takes them off." or ("Controllers: " .. table.concat(names, ", ")))
   end
-  control:note({ icon = "info", text = "They can: bring, stomp, fling, mark, unmark, autostomp, autoremove, rb, clear, astomp, rresolver, void, unvoid, aremove, astop. Not: whitelist, cadd, view. A whitelisted player is still never targeted." })
+  control:note({ icon = "info", text = "They can: bring, stomp, fling, mark, unmark, autostomp, autoremove, rb, clear, astomp, rresolver, void, unvoid, aremove, astop. Not: whitelist, cadd, view. A whitelisted player is still never targeted. A stand owner (.standowner <name>) can run all of the commands but whitelist, blacklist, view, unview and the stand's own (cadd and cremove included), and this body follows them about." })
   control:button({ label = "Remove every controller", tip = "Nobody can control you from chat any more.", text = "Clear", bindable = false, run = function()
     table.clear(chat.controllers)
     saveControllers()
@@ -38679,7 +39061,7 @@ local function start()
     local best, bestOff, bestPart
     for _, player in ipairs(S.Players:GetPlayers()) do
       local character = player ~= LP and player.Character
-      if character and character.Parent and not (O.aimFriends and friend(player)) then
+      if character and character.Parent and not friend(player) then
         local state = DH.stateOf(player)
         if state == "up" or (state == "down" and not O.aimKnocked) then
           local part = partOf(character, O.aimPart)
@@ -38751,12 +39133,12 @@ local function start()
       local model = hit.Instance
       while model and model ~= workspace and not (model:IsA("Model") and model:FindFirstChildOfClass("Humanoid")) do model = model.Parent end
       local player = model and model ~= workspace and S.Players:GetPlayerFromCharacter(model) or nil
-      if player and player ~= LP and not (O.aimFriends and friend(player)) then return player end
+      if player and player ~= LP and not friend(player) then return player end
     end
     local best, bestOff
     for _, player in ipairs(S.Players:GetPlayers()) do
       local character = player ~= LP and player.Character
-      if character and character.Parent and not (O.aimFriends and friend(player)) then
+      if character and character.Parent and not friend(player) then
         local part = partOf(character, "torso")
         if part then
           local screen = view:WorldToViewportPoint(part.Position)
@@ -38772,7 +39154,7 @@ local function start()
   Config.on("dahood.sticky", function(on)
     if on and not combat.sticky and playing() and B.character() then
       local over = pick() or hovered()
-      if over then combat.sticky, combat.stickyAt = over, os.clock() end
+      if over and not friend(over) then combat.sticky, combat.stickyAt = over, os.clock() end
     elseif not on then
       combat.sticky = nil
     end
@@ -38781,6 +39163,8 @@ local function start()
   function combat.stickyNow()
     local player = O.sticky and combat.sticky
     if not (player and player.Parent) then return nil end
+    -- (whitelisted or a friend: never, even one locked on before they were whitelisted)
+    if friend(player) then combat.sticky = nil; return nil end
     local character = player.Character
     if not (character and character.Parent) or DH.stateOf(player) ~= "up" then return nil end
     return player, partOf(character, O.aimPart)
@@ -38797,6 +39181,8 @@ local function start()
       local function ours(origin, range, ...)
         local answer = B.asHub("dahood.silent", function()
           local point, forced = combat.point, O.silent or combat.forced
+          -- (a whitelisted one is never what a shot is turned toward: the shot then goes where the crosshair is, and the guard holds it if that is on them)
+          if point and combat.target and friend(combat.target) then point, forced = nil, false end
           local trigger = DH.trigger
           local head = trigger and trigger.oneTapPoint and trigger.oneTapPoint()
           if head then point, forced = head, true end
@@ -38951,13 +39337,14 @@ local function start()
     if O.sticky and playing() and B.character() and not combat.sticky then
       local over = pick()           -- FOV / crosshair target (whoever Show target would light)
       if not over then over = hovered() end  -- fallback: anything under the mouse
-      if over then combat.sticky, combat.stickyAt = over, now end
+      if over and not friend(over) then combat.sticky, combat.stickyAt = over, now end
     end
     if combat.sticky and (not O.sticky or not combat.sticky.Parent) then combat.sticky = nil end
     local stickyTarget, stickyPart = combat.stickyNow()
     local target, part
     if stickyTarget and stickyPart then target, part = stickyTarget, stickyPart
     elseif wantAim and B.character() then target, part = combat.pick() end
+    if target and friend(target) then target, part = nil, nil end
     -- the kill aura's own target takes the shot when there is one (sticky aim's before it)
     local auraTarget, auraPart
     -- (the aura is on its own: it works with the menu open too, only not while typing)
@@ -44446,7 +44833,7 @@ local function start()
   local function free()
     -- (a save or revive from chat has the body from start to end, the gaps between its steps too: an armour run started in
     -- one of those fought the revive for the body and left it undone)
-    if supply.busy or api.moving() or DH.job or (DH.chat and DH.chat.aid ~= nil) then return false end
+    if supply.busy or api.moving() or DH.job or DH.protectPending or (DH.chat and DH.chat.aid ~= nil) then return false end
     local me, root, humanoid = B.character(), B.root(), B.humanoid()
     if not (me and root and humanoid) or humanoid.Health <= 0 or not me:FindFirstChild("FULLY_LOADED_CHAR") then return false end
     if api.flagOf(effects(), "K.O") or api.flagOf(effects(), "Dead") or root.Anchored then return false end
@@ -44470,16 +44857,19 @@ local function start()
     if #list == 0 or not free() then return false end
     if not api.arm() then return false end
     supply.busy, DH.errand = true, true
+    supply.abort = false     -- (set by something that needs the body now, a protect: the run stops at the next pad)
     supply.runs += 1
     supply.last = why
     api.setStatus("buying: " .. why)
     local ok = true
     for _, job in ipairs(list) do
+      if supply.abort then ok = false; break end
       local head, detector = job.pad:FindFirstChild("Head"), job.pad:FindFirstChildOfClass("ClickDetector")
       if head and detector and B.alive then
         api.pin("spot", head.Position + Vector3.new(0, 4, 0))
         local arrived = os.clock()
-        while B.alive and os.clock() - arrived < api.lag() + SETTLE do task.wait() end
+        while B.alive and not supply.abort and os.clock() - arrived < api.lag() + SETTLE do task.wait() end
+        if supply.abort then ok = false; break end
         if job.count then
           for _ = 1, job.count do
             fireclickdetector(detector)
@@ -45698,7 +46088,7 @@ local function start()
   local LP = B.LP
   local Players = S.Players
   local map = {}
-  for id, default in pairs({ everyone = false, zone = 0, revenge = false, revengeFor = 120, bodyguard = false, bodyguardKills = 1, revengeKnock = false, cmdFrom = "above", fakeGuard = true, fakeFor = 45, aimed = false, shotAt = false }) do
+  for id, default in pairs({ everyone = false, zone = 0, revenge = false, revengeFor = 120, bodyguard = false, bodyguardKills = 1, revengeKnock = false, cmdFrom = "above", fakeGuard = false, fakeFor = 45, aimed = false, shotAt = false }) do
     Config.define("dahood." .. id, default)
     map[id] = "dahood." .. id
   end
@@ -46052,7 +46442,7 @@ local function ragebot(page)
     sub:slider({ id = "dahood.revengeFor", label = "Revenge time", desc = "From their last hit.", min = 30, max = 3600, step = 10, default = 120, curve = 2, suffix = " s" })
   end })
   hunt:segmented({ id = "dahood.cmdFrom", label = "Commands shoot from", tip = "Where .stomp, .bring, .weapon, Fight back and Bullet TP shoot from: over them as usual, or from under the floor they stand on (.under / .above). The ragebot itself is not changed.", options = { { "above", "Above" }, { "under", "Under" } }, default = "above", width = 210 })
-  hunt:toggle({ id = "dahood.fakeGuard", label = "Fake position guard", desc = "Shots leaving from far off their body: they are on a fake position, so they are left alone (even marked).", default = true, children = function(sub)
+  hunt:toggle({ id = "dahood.fakeGuard", label = "Fake position guard", desc = "Shots leaving from far off their body: they are on a fake position, so they are left alone (even marked).", default = false, children = function(sub)
     sub:slider({ id = "dahood.fakeFor", label = "Skip for", desc = "From their last such shot.", min = 10, max = 300, step = 5, default = 45, suffix = " s" })
   end })
   hunt:toggle({ id = "dahood.aimed", label = "Aimed at me", desc = "Gun out, mouse on you: taken as a hit, before there is one.", default = false })
