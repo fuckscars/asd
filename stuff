@@ -27134,6 +27134,8 @@ local function start(hub)
       if carrier and carrier == player and carrier ~= LP then return true end
       return false
     end
+    -- one shooting from far off where it is drawn is on a fake position: not hunted for a while, marked or not (dahood_who.lua)
+    if DH.fakePos and DH.fakePos(player, now) then return false end
     if DH.marked[player.UserId] then return true end
     local since = hunted[player.UserId]
     if since ~= nil and now - since < HUNT_KEEP then return true end
@@ -37102,13 +37104,67 @@ define({ "bring" }, { ctl = true, help = "bring <name>: knock them and carry the
 
 -- .knock <name>: like .bring, but only the knock: a gun, from under the floor they stand on (they cannot see you), and then
 -- you are back where you were. Done the moment they are down. (.stop ends it early.)
-define({ "knock" }, { ctl = true, help = "knock <name>: knock them from under the floor with your gun, then go back where you were",
+define({ "knock" }, { ctl = true, help = "knock <names>|all: knock them from under the floor with your gun, then go back where you were (several names: one after the other)",
   run = function(argument, sender)
-    return one(argument, sender, "knock", function(who)
-      local ok, why = cmdJob("knock", who, { under = true, label = "knock", limit = 15 })
-      if ok then jobs[DH.job] = true end
-      return ok, why
-    end, true)
+    local text = lower(string.gsub(string.gsub(argument or "", "^%s+", ""), "%s+$", ""))
+    local list, refused = {}, {}
+    local missed = {}
+    if text == "all" then
+      for _, player in ipairs(S.Players:GetPlayers()) do
+        if player ~= B.LP then
+          local ok = fair(player)
+          if ok then list[#list + 1] = player end
+        end
+      end
+      if #list == 0 then return false, "knock", "nobody to knock" end
+    else
+      local found
+      found, missed = findAll(argument, sender)
+      for _, player in ipairs(found) do
+        local ok, why = fair(player)
+        if ok then list[#list + 1] = player else refused[#refused + 1] = why end
+      end
+    end
+    -- one name (or none): as it always was
+    if text ~= "all" and #list <= 1 and #missed == 0 and #refused == 0 then
+      return one(argument, sender, "knock", function(who)
+        local ok, why = cmdJob("knock", who, { under = true, label = "knock", limit = 15 })
+        if ok then jobs[DH.job] = true end
+        return ok, why
+      end, true)
+    end
+    if #list == 0 then return false, "knock", #refused > 0 and table.concat(refused, "; ") or ("No one here matches \"" .. text .. "\"") end
+    if chat.stompAll and chat.stompAll.running then return false, "knock", "already working through a list (" .. PREFIX .. "stop ends it)" end
+    -- several: one knock job after the other, each waited out (the same queue .stomp all keeps, so .stop ends it)
+    chat.stompAll = { running = true, stop = false, left = #list, label = "knock list" }
+    task.spawn(function()
+      local done, failed = 0, 0
+      for _, player in ipairs(list) do
+        if not B.alive or (chat.stompAll and chat.stompAll.stop) then break end
+        if not player.Parent then failed += 1; continue end
+        local waited = os.clock()
+        while DH.job and B.alive and not (chat.stompAll and chat.stompAll.stop) and os.clock() - waited < 45 do task.wait(0.1) end
+        if not B.alive or (chat.stompAll and chat.stompAll.stop) then break end
+        if not player.Parent then failed += 1; continue end
+        local ok = cmdJob("knock", player, { under = true, label = "knock", limit = 15 })
+        if ok and DH.job then
+          jobs[DH.job] = true
+          local job = DH.job
+          while DH.job == job and B.alive and not (chat.stompAll and chat.stompAll.stop) do task.wait(0.1) end
+          if job.why == "killed" or job.why == "knocked" then done += 1 else failed += 1 end
+        else
+          failed += 1
+        end
+      end
+      if chat.stompAll then chat.stompAll.running = false end
+      if B.alive then
+        say("knock", string.format("%d knocked, %d skipped", done, failed), done > 0 and "good" or "warn")
+      end
+    end)
+    local lines = { #list .. " to knock, one after the other" }
+    if #refused > 0 then lines[#lines + 1] = table.concat(refused, "; ") end
+    if #missed > 0 then lines[#lines + 1] = "no match: " .. table.concat(missed, ", ") end
+    return true, "knock", table.concat(lines, "\n"), (#refused == 0 and #missed == 0) and "good" or "warn"
   end })
 
 -- ---------------------------------------------------------------- .weapon
@@ -37500,7 +37556,7 @@ define({ "stop" }, { ctl = true, help = "stop: stop every task (ragebot, void, c
     local stopped = {}
     if chat.aid then chat.aid.stop = true; stopped[#stopped + 1] = "aid" end
     if chat.troll then chat.troll.stop = true; stopped[#stopped + 1] = "troll" end
-    if chat.stompAll and chat.stompAll.running then chat.stompAll.stop = true; stopped[#stopped + 1] = "stomp all" end
+    if chat.stompAll and chat.stompAll.running then chat.stompAll.stop = true; stopped[#stopped + 1] = chat.stompAll.label or "stomp all" end
     if Config.get("dahood.on") or DH.on then Config.set("dahood.on", false); stopped[#stopped + 1] = "ragebot" end
     if Config.get("dahood.hide") or DH.hiding then Config.set("dahood.hide", false); stopped[#stopped + 1] = "void" end
     if Config.get("dahood.unsync") then Config.set("dahood.unsync", false); stopped[#stopped + 1] = "desync" end
@@ -45620,6 +45676,10 @@ local FLOOR = 1.5            -- health at or under which a body is taken to be k
 local AIM_NEAR = 6           -- studs from this body that someone's mouse point has to be (as the ESP's AIMING AT YOU)
 local AIM_HOLD = 0.3         -- s it has to stay there: a mouse swept across the body is not aiming at it
 local SHOT_NEAR = 8          -- studs from this body that a shot's line has to pass to count as one at it
+local FAKE_GAP = 10          -- studs a shot's origin may be from where its shooter is drawn (a gun held out is 5; the rest is latency, below)
+local FAKE_LAG = 0.25        -- s of the shooter's own speed added to that: a fast body is drawn a little behind where it really is
+local FAKE_SHOTS = 2         -- such shots, in FAKE_WITHIN s, before the shooter is believed to be on a fake position (one can be a glitch)
+local FAKE_WITHIN = 4
 
 local who = { grudges = {}, hurtBy = 0, fought = 0, aimedBy = 0, shotBy = 0, auto = nil }
 DH.who = who
@@ -45629,7 +45689,7 @@ local function start()
   local LP = B.LP
   local Players = S.Players
   local map = {}
-  for id, default in pairs({ everyone = false, zone = 0, revenge = false, revengeFor = 120, bodyguard = false, bodyguardKills = 1, revengeKnock = false, cmdFrom = "above", aimed = false, shotAt = false }) do
+  for id, default in pairs({ everyone = false, zone = 0, revenge = false, revengeFor = 120, bodyguard = false, bodyguardKills = 1, revengeKnock = false, cmdFrom = "above", fakeGuard = true, fakeFor = 45, aimed = false, shotAt = false }) do
     Config.define("dahood." .. id, default)
     map[id] = "dahood." .. id
   end
@@ -45851,6 +45911,46 @@ local function start()
       hurtBy(player, now)
     end)
   end
+  -- ---------------------------------------------------------------- fake positions
+  -- A player on a fake position is drawn here but plays from there: its shots come out of a place far from its body (the server
+  -- takes an origin up to 17 studs from where it has the body, which is what they use). The ragebot swarms the place it is drawn,
+  -- and the real one shoots it dead. So a player whose shots keep leaving from far off its body is left alone for a while, marked
+  -- or not; every such shot renews that.
+  who.fake = {}
+  function DH.fakePos(player, now)
+    local flag = who.fake[player.UserId]
+    return O.fakeGuard == true and flag ~= nil and now < flag.untilAt
+  end
+  if DH.onBullet then
+    DH.onBullet:connect(function(player, origin)
+      if not O.fakeGuard or player == LP then return end
+      local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+      if not root then return end
+      local now = os.clock()
+      local allowed = FAKE_GAP + math.min(root.AssemblyLinearVelocity.Magnitude, 120) * FAKE_LAG
+      local gap = (origin - root.Position).Magnitude
+      if gap <= allowed then return end
+      local flag = who.fake[player.UserId]
+      if not flag then flag = { strikes = {}, untilAt = 0 }; who.fake[player.UserId] = flag end
+      local strikes = flag.strikes
+      strikes[#strikes + 1] = now
+      while strikes[1] and now - strikes[1] > FAKE_WITHIN do table.remove(strikes, 1) end
+      if #strikes >= FAKE_SHOTS then
+        local fresh = now >= flag.untilAt
+        flag.untilAt, flag.real, flag.gap = now + O.fakeFor, origin, gap
+        if fresh then
+          who.fakeSeen = (who.fakeSeen or 0) + 1
+          DH.onTargets:fire()
+          pcall(function()
+            Window.toast({ title = "Fake position", text = string.format("%s shoots from %d studs off where it is drawn: skipped for %d s.", player.DisplayName, math.floor(gap + 0.5), O.fakeFor),
+              icon = "triangle-alert", tone = "warn", time = 4 })
+          end)
+        end
+      end
+    end)
+  end
+  B.connect(Players.PlayerRemoving, function(player) who.fake[player.UserId] = nil end, "dahood.who.fakeleft")
+
   -- its kills of those it is fighting (with Stomp off, its knocks: there will be no kill to count)
   DH.onKill:connect(function(player)
     if auto and player and auto.players[player.UserId] and api.O.stomp then
@@ -45892,6 +45992,9 @@ local function ragebot(page)
     sub:slider({ id = "dahood.revengeFor", label = "Revenge time", desc = "From their last hit.", min = 30, max = 3600, step = 10, default = 120, curve = 2, suffix = " s" })
   end })
   hunt:segmented({ id = "dahood.cmdFrom", label = "Commands shoot from", tip = "Where .stomp, .bring, .weapon and Fight back shoot from: over them as usual, or from under the floor they stand on (.under / .above). The ragebot itself is not changed.", options = { { "above", "Above" }, { "under", "Under" } }, default = "above", width = 210 })
+  hunt:toggle({ id = "dahood.fakeGuard", label = "Fake position guard", desc = "Shots leaving from far off their body: they are on a fake position, so they are left alone (even marked).", default = true, children = function(sub)
+    sub:slider({ id = "dahood.fakeFor", label = "Skip for", desc = "From their last such shot.", min = 10, max = 300, step = 5, default = 45, suffix = " s" })
+  end })
   hunt:toggle({ id = "dahood.aimed", label = "Aimed at me", desc = "Gun out, mouse on you: taken as a hit, before there is one.", default = false })
   hunt:toggle({ id = "dahood.shotAt", label = "Shot at me", desc = "Anyone who fires at you, misses too.", default = false })
   hunt:toggle({ id = "dahood.bodyguard", label = "Fight back", desc = "Hit while the ragebot is off: it starts, kills them, and stops.", default = false, children = function(sub)
