@@ -24565,7 +24565,9 @@ function Section:slider(spec)
   local minus = text(line, "-", { Position = UDim2.fromOffset(-16, 12), Size = UDim2.fromOffset(10, 12), TextXAlignment = Enum.TextXAlignment.Center })
   local plus = text(line, "+", { Position = UDim2.new(1, 5, 0, 12), Size = UDim2.fromOffset(10, 12), TextXAlignment = Enum.TextXAlignment.Center })
   local track, trackOuter = inset(line, { Position = UDim2.fromOffset(0, 14), Size = UDim2.new(1, 0, 0, 8) }, C.panel)
-  local fill = wear(box(track, { Size = UDim2.fromScale(0, 1), ZIndex = 2 }), "BackgroundColor3")
+  -- (the fill runs inside the grey line round the bar, as the tick's does, not over it)
+  local lane = box(track, { Name = "Lane", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2), BackgroundTransparency = 1, ZIndex = 2 })
+  local fill = wear(box(lane, { Size = UDim2.fromScale(0, 1), ZIndex = 2 }), "BackgroundColor3")
   glow(fill, 10, 0.9, 1)
   local amount = text(line, "", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromOffset(0, 15), Size = UDim2.fromOffset(0, 11), AutomaticSize = Enum.AutomaticSize.X,
     TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 })
@@ -31419,14 +31421,20 @@ local function start(hub)
         local finishing = sure and O.stomp and O.finish == "above" and not swarms() and not seen.haunt and not STRAFES[side.kindNow or O.hover]
         -- (not one under a floor: the nearest wall to it is that floor, inside its claims' 22 studs; it is shot from out beside it)
         local inside = O.bunker and not (seen.haunt and (seen.haunt.den or seen.haunt.snipe or seen.haunt.press)) and not side.underFloor(hit, character) and side.bunker(character, seen.present and seen.aim or torso.Position, hit, reachOf(guns) - (seen.haunt and seen.haunt.radius or 0)) or {}
-        -- .knock (the job's `under`): out of the floor they stand on, whatever Bunker says. Where none can be had it is
-        -- shot from the usual place, and says so once.
+        -- .knock, and every chat command after .under (the job's `under`): out of the floor they stand on, whatever Bunker says.
+        -- Where none can be had it is shot from the usual place, and says so once.
         local knocking = DH.job
-        if knocking and knocking.under and knocking.kind == "knock" and knocking.player == player then
+        local underNow = knocking and knocking.under and knocking.player == player
+        if not underNow and not knocking then
+          -- (a fight Revenge / Fight back started by itself: the same, for the ones it is fighting)
+          local fight = DH.who and DH.who.auto
+          if fight and fight.under and fight.players[player.UserId] ~= nil then knocking, underNow = fight, true end
+        end
+        if underNow then
           inside = side.underSpots(character, seen.present and seen.aim or torso.Position, hit, reachOf(guns))
           if #inside == 0 and not knocking.noFloorSaid then
             knocking.noFloorSaid = true
-            pcall(function() Window.toast({ title = "knock: no floor to go under, shooting from the usual place", icon = "triangle-alert", tone = "warn" }) end)
+            pcall(function() Window.toast({ title = "no floor to go under, shooting from the usual place", icon = "triangle-alert", tone = "warn" }) end)
           end
         end
         if #inside > 0 then finishing = false end
@@ -36975,6 +36983,13 @@ end
 -- ---------------------------------------------------------------- the commands
 -- Each: function(argument text, sender) -> ok, title, text, tone     (ok false: shown as a refusal)
 local commands, order = {}, {}
+-- Where chat commands shoot from: over them as usual, or (.under) from under the floor they stand on. A job that says so itself
+-- (.knock is always from under) is left as it is. Not the ragebot's own shots, and not the features that start jobs of their own.
+local function cmdJob(kind, player, opts)
+  opts = opts or {}
+  if opts.under == nil and Config.get("dahood.cmdFrom") == "under" then opts.under = true end
+  return DH.runJob(kind, player, opts)
+end
 local function define(names, spec)
   spec.name = names[1]
   for _, name in ipairs(names) do commands[name] = spec end
@@ -37002,7 +37017,7 @@ local jobs = {}
 local function runJob(kind, limit)
   return function(argument, sender)
     return one(argument, sender, kind == "bring" and "bring" or "stomp", function(who)
-      local ok, why = DH.runJob(kind, who, limit and { limit = limit } or nil)
+      local ok, why = cmdJob(kind, who, limit and { limit = limit } or nil)
       if ok then jobs[DH.job] = true end
       return ok, why
     end, true)
@@ -37078,7 +37093,7 @@ define({ "bring" }, { ctl = true, help = "bring <name>: knock them and carry the
       local ok, why = fair(who)
       if not ok then return false, "bring", why end
     end
-    local ok, why = DH.runJob("bring", who, (from and not itself) and { dest = spotBy(from) } or nil)
+    local ok, why = cmdJob("bring", who, (from and not itself) and { dest = spotBy(from) } or nil)
     if not ok then return false, "bring", tostring(why or "could not") end
     jobs[DH.job] = true
     local where = itself and "  (to you)" or (from and ("  (to " .. from.DisplayName .. ")") or "")
@@ -37090,7 +37105,7 @@ define({ "bring" }, { ctl = true, help = "bring <name>: knock them and carry the
 define({ "knock" }, { ctl = true, help = "knock <name>: knock them from under the floor with your gun, then go back where you were",
   run = function(argument, sender)
     return one(argument, sender, "knock", function(who)
-      local ok, why = DH.runJob("knock", who, { under = true, label = "knock", limit = 15 })
+      local ok, why = cmdJob("knock", who, { under = true, label = "knock", limit = 15 })
       if ok then jobs[DH.job] = true end
       return ok, why
     end, true)
@@ -37163,7 +37178,7 @@ define({ "weapon", "wep" }, { ctl = true, help = "weapon [name] <gun>: you go to
         if not ok then return false, "weapon", tostring(why or "could not") end
         return true, "weapon", "at the " .. gun .. " pad", "good"
       end
-      local ok, why = DH.runJob("bring", from, { dest = spotAt(pad), label = "weapon" })
+      local ok, why = cmdJob("bring", from, { dest = spotAt(pad), label = "weapon" })
       if not ok then return false, "weapon", tostring(why or "could not") end
       jobs[DH.job] = true
       return true, "weapon", describe(from) .. "  (to the " .. gun .. " pad)", "good"
@@ -37177,7 +37192,7 @@ define({ "weapon", "wep" }, { ctl = true, help = "weapon [name] <gun>: you go to
       local ok, why = fair(who)
       if not ok then return false, "weapon", why end
     end
-    local ok, why = DH.runJob("bring", who, { dest = spotAt(pad), label = "weapon" })
+    local ok, why = cmdJob("bring", who, { dest = spotAt(pad), label = "weapon" })
     if not ok then return false, "weapon", tostring(why or "could not") end
     jobs[DH.job] = true
     return true, "weapon", describe(who) .. (others and others > 0 and string.format("  (+%d similar)", others) or "") .. "  (to the " .. gun .. " pad)", "good"
@@ -37334,7 +37349,7 @@ define({ "stomp" }, { ctl = true, help = "stomp <name>|all: knock and stomp them
           while DH.job and B.alive and not (chat.stompAll and chat.stompAll.stop) and os.clock() - waited < 45 do task.wait(0.1) end
           if not B.alive or (chat.stompAll and chat.stompAll.stop) then break end
           if not player.Parent then failed += 1; continue end
-          local ok = DH.runJob("kill", player, { limit = 40 })
+          local ok = cmdJob("kill", player, { limit = 40 })
           if ok and DH.job then
             jobs[DH.job] = true
             local job = DH.job
@@ -37352,7 +37367,7 @@ define({ "stomp" }, { ctl = true, help = "stomp <name>|all: knock and stomp them
       return true, "stomp all", #list .. " in the lobby · starting...", "good"
     end
     return one(argument, sender, "stomp", function(who)
-      local ok, why = DH.runJob("kill", who, { limit = 40 })
+      local ok, why = cmdJob("kill", who, { limit = 40 })
       if ok then jobs[DH.job] = true end
       return ok, why
     end, true)
@@ -37730,9 +37745,22 @@ define({ "troll" }, { ctl = true, help = "troll <name>: knife them until dead, a
   end })
 
 
+-- .under / .above: where the commands shoot from. .under: from beneath the floor they stand on (they cannot see it, and cannot
+-- shoot back at what they cannot see); .above: over them, as before. .stomp .bring .weapon .revenge follow it; the ragebot does not. (.asave shoots no one: they are already down.)
+define({ "under", "ug" }, { help = "under: commands (.stomp .bring .weapon .revenge) shoot from under the floor they stand on",
+  run = function()
+    Config.set("dahood.cmdFrom", "under")
+    return true, "under", "commands now shoot from under the floor (a stomp is a little slower: it cannot go from straight over them)", "good"
+  end })
+define({ "above", "ab" }, { help = "above: commands shoot from over them, as usual",
+  run = function()
+    Config.set("dahood.cmdFrom", "above")
+    return true, "above", "commands now shoot from over them", "good"
+  end })
+
 -- .revenge on|off: whoever hurts you (ragebot off) is hunted, knocked and NOT stomped, then the
 -- ragebot switches itself back off and you go back where you stood. (Fight back, with Stomp held off.)
-define({ "revenge", "rv" }, { help = "revenge [on|off]: someone hurts you, the ragebot knocks them (no stomp) and turns back off",
+define({ "revenge", "rv" }, { help = "revenge [on|off]: someone hurts you, the ragebot knocks them (no stomp; from under the floor after .under) and turns back off",
   run = function(argument)
     local now = Config.get("dahood.bodyguard") == true and Config.get("dahood.revengeKnock") == true
     local want = onOff(argument, now)
@@ -37741,7 +37769,7 @@ define({ "revenge", "rv" }, { help = "revenge [on|off]: someone hurts you, the r
     Config.set("dahood.bodyguard", want)
     if want then Config.set("dahood.bodyguardKills", 1) end
     return true, want and "revenge on" or "revenge off",
-      want and "hurt you and you knock them back (no stomp)" or "no more fighting back", "good"
+      want and ("hurt you and you knock them back (no stomp)" .. (Config.get("dahood.cmdFrom") == "under" and ", from under the floor" or "")) or "no more fighting back", "good"
   end })
 
 -- .autostomp: mark them and switch the ragebot on, in one go. .autoremove: take them off again, and
@@ -37995,7 +38023,7 @@ local function runSave(job)
   if state ~= "down" then return false, describe(who) .. " is " .. state .. " now" end
   -- (a save is an errand to the rest of the hub; the engine will not take a body that an errand has)
   DH.errand = false
-  local ok, why = DH.runJob("bring", who, { dest = function() return CFrame.new(SAVE_SPOT) end, label = "save", limit = 60 })
+  local ok, why = cmdJob("bring", who, { under = false, dest = function() return CFrame.new(SAVE_SPOT) end, label = "save", limit = 60 })
   if not ok then DH.errand = true; return false, tostring(why or "could not") end
   local mine = DH.job
   while DH.job == mine do
@@ -38453,7 +38481,7 @@ local function player(page)
     end })
   box:toggle({ id = "dahood.chatNotes", label = "Notifications", desc = "A small box top right for each one.", default = true })
   box:slider({ id = "dahood.chatNoteTime", label = "Stays for", tip = "How long each box stays.", min = 1, max = 10, step = 0.5, default = 3.5, suffix = " s" })
-  box:note({ icon = "info", text = ".bring .stomp [name|all] .fling [name]   .weapon [name] <gun>   .mark / .unmark [names]   .autostomp (.as) / .autoremove (.atr) [names]   .rb [on|off]   .clear   .stop   .buy <item|gun ammo> [number]   .troll [name]   .view [name] / .unview   .astomp on|off   .rresolver   .void / .unvoid   (.hide / .unhide)   .loadout (.lo)   .ammo [number]   .food [number]   .armor   .autoarmor (.aarmor) [on|off]   .automask (.amask) [on|off|mask]   .revenge (.rv) on|off   .asave / .arevive [names] (kept on a list), .aremove (.ar) / .astop [names]   .cmds" })
+  box:note({ icon = "info", text = ".bring .stomp [name|all] .fling [name]   .weapon [name] <gun>   .mark / .unmark [names]   .autostomp (.as) / .autoremove (.atr) [names]   .rb [on|off]   .clear   .stop   .buy <item|gun ammo> [number]   .troll [name]   .view [name] / .unview   .astomp on|off   .rresolver   .void / .unvoid   (.hide / .unhide)   .loadout (.lo)   .ammo [number]   .food [number]   .armor   .autoarmor (.aarmor) [on|off]   .automask (.amask) [on|off|mask]   .revenge (.rv) on|off   .under / .above (where the commands shoot from)   .asave / .arevive [names] (kept on a list), .aremove (.ar) / .astop [names]   .cmds" })
   box:note({ icon = "info", text = "A name is any part of the user name or shown name. .whitelist (.w) and .blacklist (.b) say who you can or cannot target." })
 
   local control = page:section({ title = "Controllers", icon = "users", desc = "Players who can run the control commands on you from chat." })
@@ -45584,7 +45612,9 @@ local B = B or ...
 local S, Config, Window, Motion = B.S, B.Config, B.Window, B.Motion
 local DH = B.DaHood
 
-local LOOK_FOR = 0.4         -- s after a loss of health in which the game's word on who did it is waited for
+local SETTLE = 0.2          -- s after a loss of health that the game's word on who did it is waited for (it comes 26 ms after: measured)
+local BEARS_OUT = 0.9        -- s: a name the game did not change for this loss is taken only if that player fired a gun this recently...
+local MELEE_NEAR = 14        -- ...or is this close (studs): a swing. Otherwise it is the last hit's name left over, not this one's
 local GIVE_UP = 90           -- s a fight it started by itself is kept up without a kill before it stops
 local FLOOR = 1.5            -- health at or under which a body is taken to be knocked (the game drops it to 1)
 local AIM_NEAR = 6           -- studs from this body that someone's mouse point has to be (as the ESP's AIMING AT YOU)
@@ -45599,7 +45629,7 @@ local function start()
   local LP = B.LP
   local Players = S.Players
   local map = {}
-  for id, default in pairs({ everyone = false, zone = 0, revenge = false, revengeFor = 120, bodyguard = false, bodyguardKills = 1, revengeKnock = false, aimed = false, shotAt = false }) do
+  for id, default in pairs({ everyone = false, zone = 0, revenge = false, revengeFor = 120, bodyguard = false, bodyguardKills = 1, revengeKnock = false, cmdFrom = "above", aimed = false, shotAt = false }) do
     Config.define("dahood." .. id, default)
     map[id] = "dahood." .. id
   end
@@ -45666,14 +45696,17 @@ local function start()
       auto.restoreStomp = true
       Config.set("dahood.stomp", false, true)
     end
+    -- (.under: from under the floor they stand on, as .knock does: they cannot see where it comes from. Only for a fight that
+    -- ends at the knock: with a stomp to follow, the one shot from straight over them is what the stomp goes from.)
+    auto.under = O.cmdFrom == "under" and not Config.get("dahood.stomp")
+    who.auto = auto   -- (before the ragebot is switched on: its first shot looks at this)
     Config.set("dahood.on", true, true)
     if not DH.on then
       -- (no body to hunt with yet: it is tried again once there is one)
       restoreStomp(auto)
-      auto, who.waiting = nil, player
+      auto, who.auto, who.waiting = nil, nil, player
       return
     end
-    who.auto = auto
     who.fought += 1
     Window.toast({ title = "Fighting back", text = player.DisplayName .. " hurt you.", icon = "swords", tone = "warn", time = 3 })
   end
@@ -45699,7 +45732,21 @@ local function start()
     if player == LP then return nil end
     return player
   end
-  local lastLife, lossAt
+  local lastLife, lossAt, lossSeen
+  -- Does what this player does bear out that they are the one who hurt this body? Asked only of a name the game left as it
+  -- was through a loss of health (the name of the last hit, which a fall, a fire or a hit with no name leaves in place).
+  local function bearsOut(player)
+    local character = player.Character
+    if not character then return false end
+    local stamp = character:GetAttribute("LastGunShotAt")
+    if type(stamp) == "number" and workspace:GetServerTimeNow() - stamp < BEARS_OUT then return true end
+    local root = character:FindFirstChild("HumanoidRootPart")
+    if not root then return false end
+    for _, mine in ipairs({ B.root(), api.moving() and api.home() or nil }) do
+      if mine and (root.Position - mine.Position).Magnitude <= MELEE_NEAR then return true end
+    end
+    return false
+  end
   local aiming = setmetatable({}, { __mode = "k" })   -- per player: since when its mouse has been on this body
   B.connect(S.RunService.Heartbeat, function()
     local now = os.clock()
@@ -45754,16 +45801,26 @@ local function start()
     local effects = api.effectsOf(me)
     if not (humanoid and effects) then lastLife, lossAt = nil, nil; return end
     local life = math.max(humanoid.Health, 0) + api.armorOf(me)
-    if lastLife and life < lastLife - 0.5 then lossAt = now end
+    if lastLife and life < lastLife - 0.5 and not lossAt then
+      lossAt = now
+      -- (what the game's word was when the loss was seen: the game names who did it 26 ms later, so this is the LAST hit's)
+      local named = effects:FindFirstChild("LastDamager")
+      lossSeen = named and named.Value or nil
+    end
     lastLife = life
     if not (O.revenge or O.bodyguard) then lossAt = nil; return end
     if lossAt then
       local named = effects:FindFirstChild("LastDamager")
-      local attacker = named and attackerOf(named.Value)
-      if attacker then
+      local value = named and named.Value
+      local attacker = value and attackerOf(value)
+      if attacker and value ~= lossSeen then
+        -- the game has named someone since the loss: that is who it was
         hurtBy(attacker, now)
         lossAt = nil
-      elseif now - lossAt > LOOK_FOR then
+      elseif now - lossAt > SETTLE then
+        -- no new name: the same one again (a second hit), or the last hit's name left over from a fall, a fire, a bleed.
+        -- Taken only if they were shooting, or are close enough to have swung.
+        if attacker and bearsOut(attacker) then hurtBy(attacker, now) end
         lossAt = nil
       end
     end
@@ -45817,7 +45874,7 @@ local function start()
     table.clear(who.grudges)
     table.clear(aiming)
     who.waiting, who.last, who.lastAt = nil, nil, nil
-    lossAt = nil
+    lossAt, lossSeen = nil, nil
     if auto then stopAuto(nil) end
     DH.onTargets:fire()
   end
@@ -45834,6 +45891,7 @@ local function ragebot(page)
   hunt:toggle({ id = "dahood.revenge", label = "Revenge", desc = "The game says who it was.", default = false, children = function(sub)
     sub:slider({ id = "dahood.revengeFor", label = "Revenge time", desc = "From their last hit.", min = 30, max = 3600, step = 10, default = 120, curve = 2, suffix = " s" })
   end })
+  hunt:segmented({ id = "dahood.cmdFrom", label = "Commands shoot from", tip = "Where .stomp, .bring, .weapon and Fight back shoot from: over them as usual, or from under the floor they stand on (.under / .above). The ragebot itself is not changed.", options = { { "above", "Above" }, { "under", "Under" } }, default = "above", width = 210 })
   hunt:toggle({ id = "dahood.aimed", label = "Aimed at me", desc = "Gun out, mouse on you: taken as a hit, before there is one.", default = false })
   hunt:toggle({ id = "dahood.shotAt", label = "Shot at me", desc = "Anyone who fires at you, misses too.", default = false })
   hunt:toggle({ id = "dahood.bodyguard", label = "Fight back", desc = "Hit while the ragebot is off: it starts, kills them, and stops.", default = false, children = function(sub)
