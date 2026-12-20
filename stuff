@@ -27511,6 +27511,26 @@ local function start(hub)
     end
     return best or list[1]
   end
+  -- .knock: places under the floor they stand on, as offsets from `centre`, for the shot to come out of. First the places inside
+  -- the map's own blocks that are under them (side.bunker's, the ones a claim is known to work from); a floor too thin for that
+  -- (no block thick enough to stand in): a few studs under the underside of the ground they are over, in the open space below it.
+  function side.underSpots(character, centre, aimAt, reach)
+    local found = {}
+    for _, offset in ipairs(side.bunker(character, centre, aimAt, reach)) do
+      if offset.Y <= -2.5 and Vector3.new(offset.X, 0, offset.Z).Magnitude <= 12 then found[#found + 1] = offset end
+    end
+    if #found > 0 then return found end
+    ignoring(character)
+    local floor = workspace:Raycast(aimAt, Vector3.new(0, -30, 0), strict)
+    if not floor then return found end
+    local depth = aimAt.Y - floor.Position.Y
+    for _ = 1, 8 do
+      local down = depth + 4 + math.random() * 3
+      local at = aimAt + Vector3.new((math.random() - 0.5) * 3, -down, (math.random() - 0.5) * 3)
+      if (at - aimAt).Magnitude <= reach - 1 then found[#found + 1] = at - centre end
+    end
+    return found
+  end
   -- Never twice in one place (see DH.NR): every place the body has been put out of the void in the
   -- last NR.MEMORY seconds, and whether a place is clear of all of them.
   side.spots = {}
@@ -31399,6 +31419,16 @@ local function start(hub)
         local finishing = sure and O.stomp and O.finish == "above" and not swarms() and not seen.haunt and not STRAFES[side.kindNow or O.hover]
         -- (not one under a floor: the nearest wall to it is that floor, inside its claims' 22 studs; it is shot from out beside it)
         local inside = O.bunker and not (seen.haunt and (seen.haunt.den or seen.haunt.snipe or seen.haunt.press)) and not side.underFloor(hit, character) and side.bunker(character, seen.present and seen.aim or torso.Position, hit, reachOf(guns) - (seen.haunt and seen.haunt.radius or 0)) or {}
+        -- .knock (the job's `under`): out of the floor they stand on, whatever Bunker says. Where none can be had it is
+        -- shot from the usual place, and says so once.
+        local knocking = DH.job
+        if knocking and knocking.under and knocking.kind == "knock" and knocking.player == player then
+          inside = side.underSpots(character, seen.present and seen.aim or torso.Position, hit, reachOf(guns))
+          if #inside == 0 and not knocking.noFloorSaid then
+            knocking.noFloorSaid = true
+            pcall(function() Window.toast({ title = "knock: no floor to go under, shooting from the usual place", icon = "triangle-alert", tone = "warn" }) end)
+          end
+        end
         if #inside > 0 then finishing = false end
         -- (riding, the shot comes from where the body was a moment ago: that much is kept back from the reach)
         local reach = reachOf(guns)
@@ -33395,7 +33425,7 @@ local function start(hub)
     -- (opts.dest: a function giving the CFrame to carry them to instead of home; opts.thenKill: stomp them once they are put
     -- down there; opts.label: what the chat says the job is called)
     DH.job = { kind = kind, player = player, began = os.clock(), limit = opts.limit or 25, started = started, why = nil,
-      dest = opts.dest, thenKill = opts.thenKill, label = opts.label }
+      dest = opts.dest, thenKill = opts.thenKill, label = opts.label, under = opts.under }
     if started then
       enable()
       if not DH.on then DH.job = nil; return false, "You need a spawned character." end
@@ -37053,6 +37083,17 @@ define({ "bring" }, { ctl = true, help = "bring <name>: knock them and carry the
     jobs[DH.job] = true
     local where = itself and "  (to you)" or (from and ("  (to " .. from.DisplayName .. ")") or "")
     return true, "bring", describe(who) .. (others and others > 0 and string.format("  (+%d similar)", others) or "") .. where, "good"
+  end })
+
+-- .knock <name>: like .bring, but only the knock: a gun, from under the floor they stand on (they cannot see you), and then
+-- you are back where you were. Done the moment they are down. (.stop ends it early.)
+define({ "knock" }, { ctl = true, help = "knock <name>: knock them from under the floor with your gun, then go back where you were",
+  run = function(argument, sender)
+    return one(argument, sender, "knock", function(who)
+      local ok, why = DH.runJob("knock", who, { under = true, label = "knock", limit = 15 })
+      if ok then jobs[DH.job] = true end
+      return ok, why
+    end, true)
   end })
 
 -- ---------------------------------------------------------------- .weapon
