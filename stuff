@@ -33389,7 +33389,8 @@ local function start(hub)
       root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
     end
     if humanoid then
-      humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+      -- (Anti sit keeps seats off: this used to turn them back on every time the body was let go, so a seat could take it after a shop run)
+      humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, Config.get("dahood.antiSit") ~= true)
       humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
       local me = B.character()
       local state = humanoid:GetState()
@@ -33443,6 +33444,14 @@ local function start(hub)
     DH.onJob:fire(DH.job)
     return true
   end
+  -- guns away: whatever is in hand goes back in the bag a moment later (not while the ragebot is on: it would take them out again)
+  function DH.gunsAway()
+    task.delay(0.25, function()
+      if DH.on or DH.farming or not B.alive then return end
+      local humanoid = B.humanoid()
+      if humanoid then pcall(function() humanoid:UnequipTools() end) end
+    end)
+  end
   function DH.endJob(why)
     local job = DH.job
     if not job then return end
@@ -33450,14 +33459,7 @@ local function start(hub)
     job.why = why
     if job.started and DH.on and Config.get("dahood.on") ~= true then DH.disable() end
     DH.onJob:fire(nil, job)
-    -- guns away: whatever is in hand goes back in the bag (not while the ragebot is on: it would take them out again)
-    if not DH.on then
-      task.delay(0.25, function()
-        if DH.on or not B.alive then return end
-        local humanoid = B.humanoid()
-        if humanoid then pcall(function() humanoid:UnequipTools() end) end
-      end)
-    end
+    if not DH.on then DH.gunsAway() end
   end
   function side.grabbing(player) local job = DH.job; return job ~= nil and job.kind == "bring" and job.player == player end
   -- Bring, once the body is held: home with it, and done when the server has us there.
@@ -33520,6 +33522,7 @@ local function start(hub)
       DH.job = nil
       job.why = "stopped"
       DH.onJob:fire(nil, job)
+      DH.gunsAway()
     end
     DH.on = false
     DH.target, visit, limbo = nil, nil, nil
@@ -37498,6 +37501,7 @@ define({ "rb", "ragebot" }, { ctl = true, help = "rb [on|off]: the ragebot (no w
       end)
       return true, "ragebot", "starting...", "good"
     end
+    DH.gunsAway()
     return true, "ragebot off", nil, "good"
   end })
 
@@ -37557,7 +37561,7 @@ define({ "stop" }, { ctl = true, help = "stop: stop every task (ragebot, void, c
     if chat.aid then chat.aid.stop = true; stopped[#stopped + 1] = "aid" end
     if chat.troll then chat.troll.stop = true; stopped[#stopped + 1] = "troll" end
     if chat.stompAll and chat.stompAll.running then chat.stompAll.stop = true; stopped[#stopped + 1] = chat.stompAll.label or "stomp all" end
-    if Config.get("dahood.on") or DH.on then Config.set("dahood.on", false); stopped[#stopped + 1] = "ragebot" end
+    if Config.get("dahood.on") or DH.on then Config.set("dahood.on", false); DH.gunsAway(); stopped[#stopped + 1] = "ragebot" end
     if Config.get("dahood.hide") or DH.hiding then Config.set("dahood.hide", false); stopped[#stopped + 1] = "void" end
     if Config.get("dahood.unsync") then Config.set("dahood.unsync", false); stopped[#stopped + 1] = "desync" end
     if Config.get("dahood.cash") or DH.farming then Config.set("dahood.cash", false); DH.farming = false; stopped[#stopped + 1] = "cash" end
@@ -37879,6 +37883,7 @@ define({ "autoremove", "atr" }, { ctl = true, help = "autoremove (atr) [names]: 
     local stopped = false
     if chat.autoStarted and not marksLeft() and Config.get("dahood.on") then
       Config.set("dahood.on", false)
+      DH.gunsAway()
       stopped = true
     end
     if not marksLeft() then chat.autoStarted = false end
@@ -41811,6 +41816,8 @@ local function start()
     local humanoid = B.humanoid()
     if not humanoid then return end
     if humanoid ~= seatedFor then seatedFor = humanoid; seats(true) end
+    -- (something else switched seats back on, a release after a shop run did: off again)
+    if humanoid:GetStateEnabled(Enum.HumanoidStateType.Seated) then pcall(function() humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, false) end) end
     if humanoid.Sit or humanoid.SeatPart then
       humanoid.Sit = false
       local weld = humanoid.SeatPart and humanoid.SeatPart:FindFirstChild("SeatWeld")
@@ -44624,7 +44631,7 @@ local function start()
     return { pad = pad, item = item, done = function() return api.armorOf(B.character()) > before end }
   end
   -- .armor: one High-Medium Armor, whatever Auto armour is set to buy
-  function supply.buyArmor()
+  function supply.buyArmor(after)
     if not free() then return false, "busy or not free to shop" end
     local me = B.character()
     if api.armorOf(me) >= 130 then return false, "armor is already full" end
@@ -44634,6 +44641,7 @@ local function start()
     local before = api.armorOf(me)
     task.spawn(function()
       errand({ { pad = pad, item = item, done = function() return api.armorOf(B.character()) > before end } }, "armor")
+      if after then pcall(after) end
     end)
     return true, item
   end
@@ -45749,7 +45757,7 @@ local function start()
     restoreStomp(auto)
     auto = nil
     who.auto = nil
-    if DH.on then Config.set("dahood.on", false, true) end
+    if DH.on then Config.set("dahood.on", false, true); DH.gunsAway() end
     if why then Window.toast({ title = "Fight over", text = why, icon = "swords", time = 3 }) end
   end
   local function fightBack(player, now)
@@ -45765,6 +45773,23 @@ local function start()
     if not (me and humanoid and humanoid.Health > FLOOR and effects and me:FindFirstChild("FULLY_LOADED_CHAR")) or api.flagOf(effects, "K.O") or api.flagOf(effects, "Dead") then
       who.waiting = player
       return
+    end
+    -- (armor first: with Auto armor on and armor under "Armor below", one trip to the pad before the fight starts. Once per
+    -- 30 s, so a pad that cannot be reached or paid for never holds the fight back; the trip's end starts the fight itself)
+    if who.armoring then return end
+    if O.autoArmor and api.armorOf(me) < O.armorBelow and now - (who.armorTripAt or -math.huge) > 30
+      and DH.supply and DH.supply.buyArmor and DH.supply.free and DH.supply.free() then
+      who.armorTripAt = now
+      local ok = DH.supply.buyArmor(function()
+        who.armoring = false
+        local later = os.clock()
+        if player.Parent and grudge(player, later) and not auto then fightBack(player, later) end
+      end)
+      if ok then
+        who.armoring = true
+        Window.toast({ title = "Armor first", text = "Buying armor before fighting " .. player.DisplayName .. ".", icon = "shield", time = 2 })
+        return
+      end
     end
     auto = { at = now, players = { [player.UserId] = 0 } }
     if O.revengeKnock and Config.get("dahood.stomp") then
