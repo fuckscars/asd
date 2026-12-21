@@ -13554,15 +13554,13 @@ B.pages[#B.pages + 1] = function()
       silent:slider({ id = "silent.range", label = "Range", desc = "All the way right is no limit.", min = 25, max = Aim.FAR, step = 25, curve = 3.2, valueWidth = 84, format = reach(Aim.FAR) })
       silent:slider({ id = "silent.hitChance", label = "Hit chance", desc = "How often the shots go to the target. Less looks more natural.", min = 1, max = 100, step = 1, suffix = "%" })
       silent:slider({ id = "silent.predict", label = "Lead moving targets", desc = "Aims this far ahead of where they run.", min = 0, max = 500, step = 5, suffix = " ms" })
-      silent:toggle({ id = "silent.backtrack", label = "Backtrack", desc = "Aims where they were a moment ago instead of ahead of them. Only lands where the server accepts a hit claimed on an old spot; replaces Lead while on.", bindable = false, children = function(sub)
-        sub:slider({ id = "silent.backtrackMs", label = "How far back", desc = "Milliseconds. Start low: past the server's slack it misses.", min = 20, max = 400, step = 10, suffix = " ms" })
-      end })
       silent:toggle({ id = "silent.teamCheck", label = "Skip teammates", bindable = false })
       silent:toggle({ id = "silent.wallCheck", label = "Skip players behind walls", bindable = false })
       silent:toggle({ id = "silent.ignoreFriends", label = "Skip friends", bindable = false })
       silent:toggle({ id = "silent.skipDowned", label = "Skip knocked players", desc = "Down but not dead, in games that have it.", bindable = false })
       silent:toggle({ id = "silent.showFov", label = "Show the circle", bindable = false })
       silent:toggle({ id = "silent.useModule", label = "Game's own aim", desc = "Da Hood and games built like it: the gun module is asked where it points, and answers with the target. Works without hooks.", bindable = false })
+      silent:toggle({ id = "silent.hooks", label = "Engine hooks", desc = "The ray, camera and Mouse.Hit methods hook the game's metatable, and some games detect that and kick (\"namecallinstance detector\", \"indexinstance detector\"). Off: nothing is hooked, and only the game's own aim is used.", bindable = false })
       silent:toggle({ id = "silent.useRays", label = "Bullet rays", desc = "Raycast and FindPartOnRay: most guns. Switch off what a game does not use if shots look wrong. Needs hookmetamethod.", bindable = false })
       silent:toggle({ id = "silent.wallbang", label = "Wallbang", desc = "Bullet rays: a shot turned toward the target can touch nothing but the target, so walls do not stop it. Only works where the game trusts what your client says it hit. Turn off 'Skip players behind walls', and use 'While held'.", bindable = false })
       silent:toggle({ id = "silent.magic", label = "Magic bullet", desc = "With Wallbang: the ray starts 2.5 studs behind the aim point and is short, so a far shot counts as a near one and still lands. Try it when Wallbang alone misses at range.", bindable = false })
@@ -14040,11 +14038,10 @@ function Silent.define()
   Config.define("silent.part", "head")
   Config.define("silent.hitChance", 100)
   Config.define("silent.predict", 0)
-  Config.define("silent.backtrack", false)
-  Config.define("silent.backtrackMs", 120)
   Config.define("silent.teamCheck", true)
   Config.define("silent.wallCheck", false)
   Config.define("silent.ignoreFriends", true)
+  Config.define("silent.hooks", true)
   Config.define("silent.useRays", true)
   Config.define("silent.wallbang", false)
   Config.define("silent.magic", false)
@@ -14096,8 +14093,11 @@ local function wallbangParams()
   return wallParams
 end
 
-local function installRays()
-  if Silent.hooked then return true end
+-- Two hooks on the game's metatable, put in only when something asks for them: __namecall for the ray calls, __index for Mouse.Hit.
+-- Some games test for exactly this and kick ("namecallinstance detector", "indexinstance detector"), so neither goes in unless Silent aim
+-- is on, "Engine hooks" is on, and a method that needs it is on (what was saved stays: on stays on); the game's own aim (no hook at all) is tried whatever they say.
+local function installNamecall()
+  if Silent.hookedCall then return true end
   local ok, err = pcall(function()
     local oldNamecall
     oldNamecall = hookmetamethod(game, "__namecall", newcclosure_(function(self, ...)
@@ -14157,6 +14157,14 @@ local function installRays()
       end
       return oldNamecall(self, ...)
     end))
+  end)
+  if not ok then B.fault("silent.hook", err); return false end
+  Silent.hookedCall = true
+  return true
+end
+local function installIndex()
+  if Silent.hookedIndex then return true end
+  local ok, err = pcall(function()
     local oldIndex
     oldIndex = hookmetamethod(game, "__index", newcclosure_(function(self, key)
       -- (every property read in the game comes through here: the cheap tests come first)
@@ -14170,8 +14178,16 @@ local function installRays()
     end))
   end)
   if not ok then B.fault("silent.hook", err); return false end
-  Silent.hooked = true
+  Silent.hookedIndex = true
   return true
+end
+-- what the options want hooked, and nothing else (a hook already in stays in: it passes every call through when its method is off)
+local function installRays()
+  if not (Silent.canHook and O.hooks) then return false end
+  local any = false
+  if O.useRays or O.useCamera then any = installNamecall() or any end
+  if O.useMouse then any = installIndex() or any end
+  return any or Silent.hookedCall == true or Silent.hookedIndex == true
 end
 
 -- The game's own aim function: found in the game's modules by name, and in memory by shape (getAim next to shotgunSpread or getCanShoot).
@@ -14257,52 +14273,9 @@ local function partOf(entry)
   return entry.head or entry.root
 end
 
--- backtrack: where each player's root was over the last second, so a shot can be claimed where they were a moment ago
-local trail = setmetatable({}, { __mode = "k" })
-local TRAIL_KEEP = 1.0
-local function record(entry, now)
-  local root = entry.root
-  if not (entry.alive and root and root.Parent) then trail[entry] = nil; return end
-  local list = trail[entry]
-  if not list then list = { head = 1 }; trail[entry] = list end
-  list[#list + 1] = { now, root.Position }
-  while list[list.head] and now - list[list.head][1] > TRAIL_KEEP do list[list.head] = false; list.head = list.head + 1 end
-  if list.head > 64 then            -- compact now and then
-    local fresh = { head = 1 }
-    for i = list.head, #list do if list[i] then fresh[#fresh + 1] = list[i] end end
-    trail[entry] = fresh
-  end
-end
--- the root's position `ago` seconds back (nil: no record that old yet)
-local function rootThen(entry, now, ago)
-  local list = trail[entry]
-  if not list then return nil end
-  local want = now - ago
-  local prev
-  for i = #list, list.head, -1 do
-    local sample = list[i]
-    if sample then
-      if sample[1] <= want then
-        if prev then   -- between this sample and the newer one
-          local span = prev[1] - sample[1]
-          local f = span > 0 and (want - sample[1]) / span or 0
-          return sample[2]:Lerp(prev[2], f)
-        end
-        return sample[2]
-      end
-      prev = sample
-    end
-  end
-  return nil
-end
-
 local function step()
   cam = workspace.CurrentCamera
   if not cam then aimPos, aimPart, Silent.target = nil, nil, nil; return end
-  if O.backtrack then
-    local stamp = os.clock()
-    for _, entry in ipairs(Roster.view()) do record(entry, stamp) end
-  end
   camPos = cam.CFrame.Position
   local locked = UIS.MouseBehavior == Enum.MouseBehavior.LockCenter
   local origin = locked and cam.ViewportSize * 0.5 or UIS:GetMouseLocation()
@@ -14352,11 +14325,7 @@ local function step()
   end
   if not best then aimPos, aimPart, Silent.target = nil, nil, nil; return end
   local point = bestPart.Position
-  if O.backtrack and O.backtrackMs > 0 and best.root then
-    -- the same spot on their body, where their root was backtrackMs ago (their lead is dropped: this aims behind them, not ahead)
-    local old = rootThen(best, os.clock(), O.backtrackMs / 1000)
-    if old then point = old + (bestPart.Position - best.root.Position) end
-  elseif O.predict > 0 and best.root then point = point + best.root.AssemblyLinearVelocity * (O.predict / 1000) end
+  if O.predict > 0 and best.root then point = point + best.root.AssemblyLinearVelocity * (O.predict / 1000) end
   aimPos, aimPart, Silent.target = point, bestPart, best
 end
 
@@ -14397,8 +14366,8 @@ function Silent.start()
   rayParams.FilterType = Enum.RaycastFilterType.Exclude
   rayParams.IgnoreWater = true
   O = Config.mirror({ enabled = "silent.enabled", mode = "silent.mode", key = "silent.key", fov = "silent.fov", showFov = "silent.showFov", range = "silent.range",
-    part = "silent.part", hitChance = "silent.hitChance", predict = "silent.predict", backtrack = "silent.backtrack", backtrackMs = "silent.backtrackMs", teamCheck = "silent.teamCheck", wallCheck = "silent.wallCheck",
-    ignoreFriends = "silent.ignoreFriends", useRays = "silent.useRays", useCamera = "silent.useCamera", useMouse = "silent.useMouse",
+    part = "silent.part", hitChance = "silent.hitChance", predict = "silent.predict", teamCheck = "silent.teamCheck", wallCheck = "silent.wallCheck",
+    ignoreFriends = "silent.ignoreFriends", hooks = "silent.hooks", useRays = "silent.useRays", useCamera = "silent.useCamera", useMouse = "silent.useMouse",
     useModule = "silent.useModule", skipDowned = "silent.skipDowned", everyRay = "silent.everyRay", wallbang = "silent.wallbang", magic = "silent.magic" })
   Roster.start()
   pcall(function() mouseObj = B.LP:GetMouse() end)
@@ -14408,6 +14377,10 @@ function Silent.start()
   ringStroke = Instance.new("UIStroke")
   ringStroke.Thickness, ringStroke.Transparency, ringStroke.Parent = 1.25, 0.35, ring
   Config.on("silent.enabled", refresh)
+  -- (a method switched on later, while silent aim runs, gets its hook then)
+  for _, id in ipairs({ "silent.hooks", "silent.useRays", "silent.useCamera", "silent.useMouse" }) do
+    Config.on(id, function() if running and Silent.canHook then installRays() end end)
+  end
   B.own(function()
     for tbl, hook in pairs(gunHooks) do
       pcall(function() if rawget(tbl, "getAim") == hook.ours then tbl.getAim = hook.original end end)
@@ -31085,6 +31058,13 @@ local function start(hub)
     local calls = side.calls or 0
     if not claim(gun, stay.shots, origins, hits, part) then
       side.farDebug(stay, gun, "nothing to claim: no origin/hit pair within the gun's range with a clear line", origins, hits, now)
+      -- (counted, and told apart for the report: a stay where no shot can be made is a body that "does not shoot")
+      stay.noClaim = (stay.noClaim or 0) + 1
+      local gap = math.huge
+      for i = 1, math.min(#origins, 12) do
+        for j = 1, math.min(#hits, 12) do gap = math.min(gap, (origins[i] - hits[j]).Magnitude) end
+      end
+      stay.noClaimWhy = gap > (gun.range or 0) and string.format("out of range by %d st", math.floor(gap - (gun.range or 0) + 0.5)) or "no clear line"
       return
     end
     stay.calls = (side.calls or 0) - calls
@@ -33265,20 +33245,29 @@ local function start(hub)
 
   -- What was going on when this body died, so a death to a bait can be told from one to a slow shot. Written to the feed and
   -- the console, and kept in DH.deaths log (last 12). (A function on DH, not a local: this scope is at Luau's limit.)
-  function DH.deathReport(by, visit, now)
+  function DH.deathReport(by, visit, now, tag)
+    if not Config.get("dahood.deathReport") then return end      -- (off unless switched on: Resolver > Death reports)
     local character = by.Character
     local torso = character and character.Parent and torsoOf(character)
-    local parts = { "report " .. by.Name }
+    local parts = { (tag or "report") .. " " .. by.Name }
     if DH.status then parts[#parts + 1] = "was " .. tostring(DH.status) end
     if visit then
-      parts[#parts + 1] = string.format("%s for %.1fs", tostring(visit.kind), now - (visit.began or now))
+      parts[#parts + 1] = string.format("%s for %.2fs", tostring(visit.kind), now - (visit.began or now))
+      -- (the wait before the first shot: from the stay's start to the first try sent, or that none had gone yet)
+      if visit.noClaim then parts[#parts + 1] = string.format("NO SHOT possible %d times (%s)", visit.noClaim, tostring(visit.noClaimWhy)) end
+      local first = visit.sends and visit.sends[1]
+      if first and visit.began then parts[#parts + 1] = string.format("first try %d ms after it began (%d sent)", math.floor((first - visit.began) * 1000 + 0.5), #visit.sends)
+      else parts[#parts + 1] = "no try sent yet" end
       local c = visit.centre
       if typeof(c) == "CFrame" then c = c.Position end
       if torso and typeof(c) == "Vector3" then parts[#parts + 1] = string.format("he was %d st from the strike", math.floor((torso.Position - c).Magnitude + 0.5)) end
     else
       parts[#parts + 1] = "no visit (waiting)"
     end
-    if torso and DH.lastRootPos then parts[#parts + 1] = string.format("%d st from this body", math.floor((torso.Position - DH.lastRootPos).Magnitude + 0.5)) end
+    if torso and DH.lastRootPos then
+      local apart = (torso.Position - DH.lastRootPos).Magnitude
+      parts[#parts + 1] = apart > 20000 and string.format("%.1e st away (in the void)", apart) or string.format("%d st from this body", math.floor(apart + 0.5))
+    end
     local track = tracks[by]
     local last = track and track[#track]
     if last then parts[#parts + 1] = string.format("last read %d ms ago", math.floor((now - last[1]) * 1000 + 0.5)) end
@@ -33338,12 +33327,20 @@ local function start(hub)
     -- the humanoid takes itself to be falling over (FallingDown, the game's trip)
     DH.steady(humanoid)
     if flagOf(effects, "K.O") then
+      -- (once, on the first frame: what it was doing the moment before, and to whom. The death report only sees the end.)
+      if not DH.koSeen then
+        DH.koSeen = now
+        local named = effects:FindFirstChild("LastDamager")
+        local by = named and named:IsA("ObjectValue") and named.Value and Players:GetPlayerFromCharacter(named.Value)
+        if by and by ~= B.LP then B.try("dahood.koreport", function() DH.deathReport(by, visit, now, "KNOCKED by") end) end
+      end
       -- knocked, the server anchors the root and takes the rest of the body: there is nowhere to go
       drop()
       pin(nil)
       setStatus("knocked")
       return
     end
+    DH.koSeen = nil
     equip(me)
     -- Bring: once the body is held, home with it before anything else (a held body can read as up:
     -- its knock may run out on the way, and a reload here would hold the whole loop)
@@ -35132,6 +35129,7 @@ end
 function DH.tuneStart()
   Config.define("dahood.smartLag", true)
   Config.define("dahood.lagWindow", 2)
+  Config.define("dahood.deathReport", false)
   Config.define("dahood.snipeGuard", true)
   Config.define("dahood.baitGuard", true)
   Config.define("dahood.autotune", false)
@@ -35727,6 +35725,7 @@ local function resolverPage(hub)
       Window.toast({ title = "Resolver reset", text = "Back to the measured numbers.", icon = "radar", time = 2.5 })
     end })
     core:toggle({ id = "dahood.snipeGuard", label = "Snipe guard", desc = "A target that shot the lure body from out of its reach: the body goes to the void at once instead of staying in the open, and it is not shown another for a while.", default = true })
+    core:toggle({ id = "dahood.deathReport", label = "Death reports", desc = "Writes a line to the feed and the console when you are knocked or killed: what the hunt was doing, how far he was, how soon the first shot went.", default = false })
     core:toggle({ id = "dahood.baitGuard", label = "Bait guard", desc = "A target that shows a body to be struck and hops out of reach as the body arrives: the strike is dropped and the body goes to the void before the shot comes.", default = true })
     core:toggle({ id = "dahood.autotune", label = "Auto-tune", desc = "Watches which shots the server takes and tunes the lag guess, retry gap, tries and claims a shot toward landing sooner. Your numbers from before are kept.", default = false })
     core:button({ id = "dahood.autotuneRevert", label = "Revert auto-tune", desc = "Back to the numbers you had when Auto-tune was switched on.", text = "Revert", run = function()
