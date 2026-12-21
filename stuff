@@ -27776,66 +27776,65 @@ local function start(hub)
   -- untouched. This is a SEPARATE anchor, used only for where the body hides (the Sky wait-in's base, the Void spam spot):
   -- a short list of remembered points, picked from instead of always home, so a resolver that has learned one fixed
   -- hangout does not keep finding it. Off by default (anchor() is then just home, the old behaviour exactly).
-  local safeSpots, safeUsed = {}, {}        -- safeSpots: a ring of up to SAFE_MAX positions; safeUsed: last time each was picked
-  local SAFE_MAX = 8
+  local safeState = { spots = {}, used = {}, max = 8, at = nil, now = 0 }
   -- Remembered positions are stored as plain XYZ numbers in the active config profile. Vector3
   -- values themselves are not JSON values, so convert at the file boundary and rebuild on load.
-  local savedSpots = Config.define("dahood.safeSpotPositions", {})
-  if type(savedSpots) == "table" then
-    for _, point in ipairs(savedSpots) do
+  safeState.saved = Config.define("dahood.safeSpotPositions", {})
+  if type(safeState.saved) == "table" then
+    for _, point in ipairs(safeState.saved) do
       if type(point) == "table" then
         local x, y, z = tonumber(point.x), tonumber(point.y), tonumber(point.z)
         if x and y and z and x == x and y == y and z == z then
-          safeSpots[#safeSpots + 1] = Vector3.new(x, y, z)
-          if #safeSpots >= SAFE_MAX then break end
+          safeState.spots[#safeState.spots + 1] = Vector3.new(x, y, z)
+          if #safeState.spots >= safeState.max then break end
         end
       end
     end
   end
-  local function persistSafeSpots()
+  function safeState.persist()
     local encoded = {}
-    for _, point in ipairs(safeSpots) do
+    for _, point in ipairs(safeState.spots) do
       encoded[#encoded + 1] = { x = point.X, y = point.Y, z = point.Z }
     end
     Config.set("dahood.safeSpotPositions", encoded)
     Config.flush()
   end
-  local safeAt, safeNow = nil, 0            -- the spot in use, and when it was chosen
+  safeState.at, safeState.now = nil, 0            -- the spot in use, and when it was chosen
   function DH.rememberSpot()
     local root = B.root()
     if not root then return false, "no body to remember a spot from" end
-    table.insert(safeSpots, root.Position)
-    if #safeSpots > SAFE_MAX then table.remove(safeSpots, 1) end
-    persistSafeSpots()
+    table.insert(safeState.spots, root.Position)
+    if #safeState.spots > safeState.max then table.remove(safeState.spots, 1) end
+    safeState.persist()
     return true
   end
   function DH.forgetSpots()
-    table.clear(safeSpots); table.clear(safeUsed); safeAt = nil
-    persistSafeSpots()
+    table.clear(safeState.spots); table.clear(safeState.used); safeState.at = nil
+    safeState.persist()
   end
-  function DH.safeSpotCount() return #safeSpots end
+  function DH.safeSpotCount() return #safeState.spots end
   -- Which point hiding uses right now: home, unless Rotate safe spots is on and at least one has been remembered. Every
   -- Switch every seconds it may change, to whichever remembered point (home included) is nearest where the body actually
   -- is and was not the one just used (so two cycles running do not sit at the same spot back to back); with only one to
   -- pick from, it stays there.
   local function anchor()
     local homePos = home and home.Position
-    if not (O.safeSpots and #safeSpots > 0 and homePos) then return homePos end
+    if not (O.safeSpots and #safeState.spots > 0 and homePos) then return homePos end
     local now = os.clock()
-    if safeAt and now - safeNow < math.max(O.safeSpotEvery or 45, 1) then return safeAt end
+    if safeState.at and now - safeState.now < math.max(O.safeSpotEvery or 45, 1) then return safeState.at end
     local root = B.root()
     local at = root and root.Position or homePos
     local pool = { homePos }
-    for _, spot in ipairs(safeSpots) do pool[#pool + 1] = spot end
+    for _, spot in ipairs(safeState.spots) do pool[#pool + 1] = spot end
     local best, bestD
     for _, spot in ipairs(pool) do
-      if spot ~= safeAt or #pool == 1 then
+      if spot ~= safeState.at or #pool == 1 then
         local d = (spot - at).Magnitude
         if not bestD or d < bestD then best, bestD = spot, d end
       end
     end
-    safeAt, safeNow = best or homePos, now
-    return safeAt
+    safeState.at, safeState.now = best or homePos, now
+    return safeState.at
   end
   local folder, focus, strict, loose, roam
   local watching                                -- the player whose view is being watched (Player tab)
@@ -34810,7 +34809,8 @@ local function start(hub)
   Config.on("dahood.stance", function() visit = nil end)
   Config.on("dahood.hudStatus", function() if statusLabel then statusLabel.Visible = DH.status ~= nil and O.hudStatus and moving() end end)
   Config.on("dahood.hudFeed", function(on) if feedFrame then feedFrame.Visible = on end end, true)
-  for _, id in ipairs({ "dahood.tint", "dahood.tintColor" }) do Config.on(id, function() task.defer(paintTint) end) end
+  Config.on("dahood.tint", function() task.defer(paintTint) end)
+  Config.on("dahood.tintColor", function() task.defer(paintTint) end)
   B.connect(RunService.Heartbeat, place, "dahood.place")
   -- Through walls: while the body is at a target (or a pad) nothing it touches pushes it off its
   -- place. Measured on 2026-10-15: put 4 over a knocked body lying inside a wall, the body was pushed
@@ -35233,37 +35233,35 @@ local function unnamedTargets(box)
   -- Crew whitelist: paste a crew (group) id and press enter, and everyone in that crew goes on the whitelist above, and so
   -- does anyone from it who joins later. Enter the same id again to stop (the ones already on the list stay on it).
   -- A player is "in" a crew when the game's own crew value on them says so, or they are in the group of that id.
-  local crews = {}
-  local savedCrews = Config.define("dahood.crewWhite", {})
-  local seenCrews = {}
-  if type(savedCrews) == "table" then
-    for _, id in ipairs(savedCrews) do
+  local crewState = { ids = {}, seen = {}, label = nil }
+  crewState.saved = Config.define("dahood.crewWhite", {})
+  if type(crewState.saved) == "table" then
+    for _, id in ipairs(crewState.saved) do
       id = tonumber(id)
-      if id and id > 0 and id % 1 == 0 and not seenCrews[id] then
-        seenCrews[id] = true
-        crews[#crews + 1] = id
+      if id and id > 0 and id % 1 == 0 and not crewState.seen[id] then
+        crewState.seen[id] = true
+        crewState.ids[#crewState.ids + 1] = id
       end
     end
   end
-  local crewLabel
-  local function showCrews()
-    if not crewLabel then return end
+  function crewState.show()
+    if not crewState.label then return end
     local parts = {}
-    for _, id in ipairs(crews) do parts[#parts + 1] = tostring(id) end
-    crewLabel.set(#parts > 0 and ("crews: " .. table.concat(parts, ", ")) or "crews: --")
+    for _, id in ipairs(crewState.ids) do parts[#parts + 1] = tostring(id) end
+    crewState.label.set(#parts > 0 and ("crews: " .. table.concat(parts, ", ")) or "crews: --")
   end
-  local function saveCrews()
+  function crewState.save()
     -- Copy the array and flush immediately so a quick re-execute/teleport cannot leave
     -- the debounced write pending. The IDs live in the active profile across executions.
-    Config.set("dahood.crewWhite", table.clone(crews))
+    Config.set("dahood.crewWhite", table.clone(crewState.ids))
     Config.flush()
-    showCrews()
+    crewState.show()
   end
   -- (whitelists one player if they are in any listed crew; true when they got whitelisted just now)
-  local function crewCheck(player, only)
+  function crewState.check(player, only)
     local entry = B.Roster and B.Roster.byPlayer[player]
     if not entry or spared(player) then return false end
-    for _, id in ipairs(only and { only } or crews) do
+    for _, id in ipairs(only and { only } or crewState.ids) do
       if inCrew(player, id) then
         B.Roster.setFriend(entry, true)
         DH.mark(player, false)
@@ -35272,11 +35270,11 @@ local function unnamedTargets(box)
     end
     return false
   end
-  local function addCrew(id)
+  function crewState.add(id)
     task.spawn(B.safe("dahood.crewwhite", function()
       local added = 0
       for _, player in ipairs(others()) do
-        if crewCheck(player, id) then added = added + 1 end
+        if crewState.check(player, id) then added = added + 1 end
       end
       DH.onTargets:fire()
       B.Window.toast({ title = "Crew " .. id, text = added > 0 and (added .. " whitelisted") or "nobody in this server is in it right now (anyone from it who joins is whitelisted)", icon = "shield-check" })
@@ -35285,37 +35283,37 @@ local function unnamedTargets(box)
   -- Re-apply saved crew IDs to people already in the server after a re-execute too.
   -- PlayerAdded only covers people who arrive later; without this pass the IDs looked saved
   -- but their current members were not spared until they rejoined.
-  if #crews > 0 then
+  if #crewState.ids > 0 then
     task.spawn(B.safe("dahood.crewwhite.restore", function()
       for _, player in ipairs(others()) do
         if player.Parent then
           player:WaitForChild("DataFolder", 6)
-          crewCheck(player)
+          crewState.check(player)
         end
       end
       DH.onTargets:fire()
     end))
   end
-  local crewField = box:field("crew id, then enter", nil)
-  crewLabel = box:label("")
-  showCrews()
-  if crewField and crewField.FocusLost then
-    crewField.FocusLost:Connect(B.safe("dahood.crewfield", function(enter)
+  crewState.field = box:field("crew id, then enter", nil)
+  crewState.label = box:label("")
+  crewState.show()
+  if crewState.field and crewState.field.FocusLost then
+    crewState.field.FocusLost:Connect(B.safe("dahood.crewfield", function(enter)
       if not enter then return end
-      local id = tonumber(string.match(crewField.Text or "", "%d+"))
-      crewField.Text = ""
+      local id = tonumber(string.match(crewState.field.Text or "", "%d+"))
+      crewState.field.Text = ""
       if not id then B.Window.toast({ title = "Crew id", text = "paste the number of the crew (its group id)", icon = "triangle-alert" }); return end
-      local at = table.find(crews, id)
+      local at = table.find(crewState.ids, id)
       if at then
-        table.remove(crews, at); saveCrews()
+        table.remove(crewState.ids, at); crewState.save()
         B.Window.toast({ title = "Crew " .. id, text = "no longer whitelisted on join", icon = "shield" })
       else
-        crews[#crews + 1] = id; saveCrews(); addCrew(id)
+        crewState.ids[#crewState.ids + 1] = id; crewState.save(); crewState.add(id)
       end
     end))
   end
   B.connect(S.Players.PlayerAdded, function(player)
-    if #crews == 0 then return end
+    if #crewState.ids == 0 then return end
     task.spawn(B.safe("dahood.crewjoin", function()
       for _ = 1, 20 do
         if not player.Parent then return end
@@ -35323,7 +35321,7 @@ local function unnamedTargets(box)
         task.wait(0.5)
       end
       player:WaitForChild("DataFolder", 6)
-      if player.Parent and crewCheck(player) then DH.onTargets:fire() end
+      if player.Parent and crewState.check(player) then DH.onTargets:fire() end
     end))
   end, "dahood.crewwhite.joined")
   box:toggle({ id = "dahood.everyone", label = "Everyone", desc = "Every player but the whitelist." })
