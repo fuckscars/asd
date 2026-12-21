@@ -7073,13 +7073,34 @@ Roster.BONES_R15 = { { "Head", "UpperTorso" }, { "UpperTorso", "LowerTorso" }, {
   { "RightUpperLeg", "RightLowerLeg" }, { "RightLowerLeg", "RightFoot" } }
 Roster.BONES_R6 = { { "Head", "Torso" }, { "Torso", "Left Arm" }, { "Torso", "Right Arm" }, { "Torso", "Left Leg" }, { "Torso", "Right Leg" } }
 
+-- A game that keeps health outside the Humanoid (an attribute or a value on the model, as many custom characters do): the number, and
+-- the most it can be. nil when the model says nothing of the kind.
+local HEALTH_NAMES = { "Health", "health", "HP", "hp", "CurrentHealth", "currentHealth" }
+local MAX_NAMES = { "MaxHealth", "maxHealth", "MaxHP", "maxHP", "Max_Health" }
+local function numberOn(model, names)
+  for _, name in ipairs(names) do
+    local v = model:GetAttribute(name)
+    if type(v) == "number" then return v end
+    local child = model:FindFirstChild(name)
+    if child and child:IsA("ValueBase") and type(child.Value) == "number" then return child.Value end
+  end
+  return nil
+end
+local function healthOf(model)
+  local health = numberOn(model, HEALTH_NAMES)
+  if not health then return nil end
+  local max = numberOn(model, MAX_NAMES)
+  return health, (max and max > 0) and max or math.max(health, 100)
+end
+
 local function scan(entry)
   local character = entry.character
   if not character then return end
   local humanoid = character:FindFirstChildOfClass("Humanoid")
   entry.humanoid = humanoid
   entry.root = character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
-  entry.head = character:FindFirstChild("Head")
+    or character:FindFirstChild("Torso") or character:FindFirstChild("UpperTorso") or character:FindFirstChild("Root") or character:FindFirstChildWhichIsA("BasePart")
+  entry.head = character:FindFirstChild("Head") or character:FindFirstChild("head")
   local r6 = (humanoid and humanoid.RigType == Enum.HumanoidRigType.R6) or character:FindFirstChild("Torso") ~= nil
   entry.r6 = r6
   local joints = {}
@@ -7090,16 +7111,31 @@ local function scan(entry)
   end
   entry.joints, entry.complete = joints, complete and entry.root ~= nil and humanoid ~= nil
   entry.bones = r6 and Roster.BONES_R6 or Roster.BONES_R15
+  -- a rig that is neither R6 nor R15 (a custom body): the parts it has are kept, so a head or a torso is still found
+  if not entry.root or next(joints) == nil then entry.custom = true else entry.custom = nil end
+  local customHealth, customMax = healthOf(character)
   if humanoid then
     entry.health, entry.maxHealth = humanoid.Health, math.max(humanoid.MaxHealth, 1)
     entry.alive = humanoid.Health > 0
+    -- (a game that never touches the Humanoid's health, and tracks its own: the Humanoid sits at full)
+    if customHealth and humanoid.Health >= humanoid.MaxHealth and customHealth < customMax then
+      entry.health, entry.maxHealth, entry.alive = customHealth, customMax, customHealth > 0
+    end
     -- how far below the root the feet are, and how far above it the top of the head: the box is held on the root by these
     -- (2026-11-02: the head itself bobs with every step and swing, and the box shivered with it)
     entry.legs = r6 and 3 or (humanoid.HipHeight + (entry.root and entry.root.Size.Y * 0.5 or 1))
     local head, root = entry.head, entry.root
     entry.top = (head and root) and math.clamp(head.Position.Y - root.Position.Y + head.Size.Y * 0.5, 1.2, 9) or 2.45
   else
-    entry.alive = false
+    -- no Humanoid at all: its own health if it keeps one, else it counts as alive for as long as it has a body
+    if customHealth then
+      entry.health, entry.maxHealth, entry.alive = customHealth, customMax, customHealth > 0
+    else
+      entry.health, entry.maxHealth, entry.alive = nil, nil, entry.root ~= nil and entry.root.Parent ~= nil
+    end
+    local head, root = entry.head, entry.root
+    entry.legs = root and root.Size.Y * 0.5 + 2 or 3
+    entry.top = (head and root) and math.clamp(head.Position.Y - root.Position.Y + head.Size.Y * 0.5, 1.2, 9) or 2.45
   end
   local tool = character:FindFirstChildOfClass("Tool")
   entry.tool = tool and tool.Name or nil
@@ -7146,13 +7182,58 @@ local function watch(entry, character)
   Roster.changed:fire(entry)
 end
 
+-- Everyone in play: the players, and the NPCs when they are switched on. Rebuilt only when someone comes or goes.
+Roster.npcList, Roster.npcByModel = {}, {}
+local viewList, viewDirty = {}, true
+function Roster.view()
+  if #Roster.npcList == 0 then return Roster.list end
+  if viewDirty then
+    table.clear(viewList)
+    for _, entry in ipairs(Roster.list) do viewList[#viewList + 1] = entry end
+    for _, entry in ipairs(Roster.npcList) do viewList[#viewList + 1] = entry end
+    viewDirty = false
+  end
+  return viewList
+end
+
+local function npcRemove(model)
+  local entry = Roster.npcByModel[model]
+  if not entry then return end
+  Roster.npcByModel[model] = nil
+  local at = table.find(Roster.npcList, entry)
+  if at then table.remove(Roster.npcList, at) end
+  viewDirty = true
+  for _, connection in ipairs(entry.links) do connection:Disconnect() end
+  for _, connection in ipairs(entry.playerLinks) do connection:Disconnect() end
+  entry.gone = true
+  Roster.changed:fire(entry)
+end
+Roster.dropNpc = npcRemove
+
+local npcCount = 0
+local function npcAdd(model)
+  if not B.alive or not Config.get("players.npcs") then return end
+  if not model or not model.Parent or Roster.npcByModel[model] or #Roster.npcList >= 150 then return end
+  if not model:IsA("Model") or model == B.LP.Character or Players:GetPlayerFromCharacter(model) then return end
+  if not model:FindFirstChildOfClass("Humanoid") then return end
+  -- (a negative number for a user id: nobody has one, and the overlays use it to stagger their work)
+  npcCount = npcCount + 1
+  local entry = { npc = true, name = model.Name, display = model.Name, userId = -npcCount, links = {}, playerLinks = {}, joints = {}, alive = false, complete = false }
+  Roster.npcByModel[model] = entry
+  Roster.npcList[#Roster.npcList + 1] = entry
+  viewDirty = true
+  entry.playerLinks[1] = model.AncestryChanged:Connect(function(_, parent) if not parent then npcRemove(model) end end)
+  watch(entry, model)
+end
+
 local function add(player)
   if player == B.LP or Roster.byPlayer[player] then return end
   local entry = { player = player, name = player.Name, display = player.DisplayName, userId = player.UserId, links = {}, playerLinks = {}, joints = {},
     alive = false, complete = false }
   Roster.byPlayer[player] = entry
   Roster.list[#Roster.list + 1] = entry
-  entry.playerLinks[1] = player.CharacterAdded:Connect(function(character) watch(entry, character) end)
+  viewDirty = true
+  entry.playerLinks[1] = player.CharacterAdded:Connect(function(character) npcRemove(character); entry.alt = nil; watch(entry, character) end)
   entry.playerLinks[2] = player.CharacterRemoving:Connect(function() watch(entry, nil) end)
   watch(entry, player.Character)
 end
@@ -7162,10 +7243,52 @@ local function remove(player)
   Roster.byPlayer[player] = nil
   local at = table.find(Roster.list, entry)
   if at then table.remove(Roster.list, at) end
+  viewDirty = true
   for _, connection in ipairs(entry.links) do connection:Disconnect() end
   for _, connection in ipairs(entry.playerLinks) do connection:Disconnect() end
   entry.gone = true
   Roster.changed:fire(entry)
+end
+
+-- Games that keep a player's body somewhere other than Player.Character (a folder in the workspace named for them, say): found by name.
+local BODY_FOLDERS = { "Characters", "Players", "Live", "Entities", "Alive", "Living", "Fighters", "Units" }
+local function findBody(player)
+  local function named(parent)
+    local model = parent:FindFirstChild(player.Name) or parent:FindFirstChild(player.DisplayName)
+    if model and model:IsA("Model") and model:FindFirstChildWhichIsA("BasePart") then return model end
+  end
+  local direct = named(workspace)
+  if direct then return direct end
+  for _, folder in ipairs(BODY_FOLDERS) do
+    local parent = workspace:FindFirstChild(folder)
+    if parent then
+      local found = named(parent)
+      if found then return found end
+    end
+  end
+  return nil
+end
+
+-- switch NPCs (anything with a Humanoid that no player owns) in or out of the roster
+local npcConnection
+local function npcMode(on)
+  if npcConnection then npcConnection:Disconnect(); npcConnection = nil end
+  if not on then
+    for model in pairs(table.clone(Roster.npcByModel)) do npcRemove(model) end
+    return
+  end
+  npcConnection = workspace.DescendantAdded:Connect(function(object)
+    if object:IsA("Humanoid") then task.delay(0.6, npcAdd, object.Parent) end
+  end)
+  task.spawn(function()
+    local seen = 0
+    for _, object in ipairs(workspace:GetDescendants()) do
+      if not B.alive or not Config.get("players.npcs") then return end
+      if object:IsA("Humanoid") then npcAdd(object.Parent) end
+      seen += 1
+      if seen % 4000 == 0 then task.wait() end
+    end
+  end)
 end
 
 function Roster.start()
@@ -7177,13 +7300,26 @@ function Roster.start()
   for _, player in ipairs(Players:GetPlayers()) do add(player) end
   B.connect(Players.PlayerAdded, add, "roster.add")
   B.connect(Players.PlayerRemoving, remove, "roster.remove")
+  Config.define("players.npcs", false)
+  Config.on("players.npcs", npcMode, true)
   -- characters assemble over several frames: fill in whatever was missing
   B.Motion.every(function()
     for _, entry in ipairs(Roster.list) do
-      if entry.character and not entry.complete then scan(entry) end
+      -- a body kept somewhere else than Player.Character (see findBody), or one that was taken away
+      if entry.alt and (not entry.character or not entry.character.Parent) then entry.alt = nil; watch(entry, nil) end
+      if not entry.character then
+        local body = entry.player and findBody(entry.player)
+        if body then entry.alt = true; watch(entry, body) end
+      end
+      if entry.character and (not entry.complete or not entry.humanoid) then scan(entry) end
     end
-  end, 2, "roster.scan")
+    -- (an NPC with no Humanoid health to listen to is read again here)
+    for _, entry in ipairs(Roster.npcList) do
+      if entry.character and (not entry.complete or not entry.humanoid) then scan(entry) end
+    end
+  end, 4, "roster.scan")
   B.own(function()
+    npcMode(false)
     for _, entry in ipairs(Roster.list) do
       for _, connection in ipairs(entry.links) do connection:Disconnect() end
       for _, connection in ipairs(entry.playerLinks) do connection:Disconnect() end
@@ -7226,19 +7362,81 @@ function Roster.clear(which)
   Config.set("players." .. which, {})
   for _, entry in ipairs(Roster.list) do Roster.changed:fire(entry) end
 end
-function Roster.teamName(entry)
-  local team = entry.player and entry.player.Team
-  return team and team.Name or nil
+-- Knocked down but not dead (the game's own "K.O" flag in BodyEffects, as Da Hood and the games built like it keep it, or a Downed / Knocked
+-- attribute): read at most five times a second for each.
+function Roster.isDowned(entry)
+  local now = os.clock()
+  if entry.downAt and now - entry.downAt < 0.2 then return entry.down end
+  local character, down = entry.character, false
+  if character then
+    local effects = character:FindFirstChild("BodyEffects")
+    local flag = effects and effects:FindFirstChild("K.O")
+    if flag and flag.Value == true then down = true end
+    if not down then
+      for _, name in ipairs({ "Downed", "Knocked", "KO" }) do
+        if character:GetAttribute(name) == true then down = true; break end
+      end
+    end
+  end
+  entry.down, entry.downAt = down, now
+  return down
 end
--- on the other side: a different team, or no teams in this game at all
+
+-- Which side someone is on. Most games use the Team service, and that is read first. A game with its own idea of teams keeps it in an
+-- attribute or a value on the player or on the body (Team, TeamName, TeamId, Side, Faction ...): that is read when there is no Team.
+local TEAM_NAMES = { "Team", "team", "TeamName", "teamName", "TeamId", "TeamID", "teamId", "Side", "side", "Faction", "faction", "Squad" }
+local function teamFrom(object)
+  for _, name in ipairs(TEAM_NAMES) do
+    local v = object:GetAttribute(name)
+    if v ~= nil then return v end
+    local child = object:FindFirstChild(name)
+    if child and child:IsA("ValueBase") then
+      local value = child.Value
+      if value ~= nil and value ~= "" then return value end
+    end
+  end
+  return nil
+end
+local function teamKey(player, character)
+  if player then
+    if player.Team then return player.Team end
+    local fromPlayer = teamFrom(player)
+    if fromPlayer ~= nil then return fromPlayer end
+    -- a coloured team with no Team object behind it
+    if player.Neutral == false then return player.TeamColor end
+  end
+  if character then return teamFrom(character) end
+  return nil
+end
+-- (read at most twice a second for each: it is asked for every frame, by every overlay)
+local mineKey, mineAt = nil, -1
+local function keyOf(entry)
+  local now = os.clock()
+  if entry.keyAt and now - entry.keyAt < 0.5 then return entry.key end
+  entry.key, entry.keyAt = teamKey(entry.player, entry.character), now
+  return entry.key
+end
+function Roster.teamName(entry)
+  local key = keyOf(entry)
+  if key == nil then return nil end
+  if typeof(key) == "Instance" then return key.Name end
+  if typeof(key) == "BrickColor" then return key.Name end
+  return tostring(key)
+end
+-- on the other side: a different team, or no teams in this game at all (an NPC is always the other side)
 function Roster.isEnemy(entry)
-  local mine, theirs = B.LP.Team, entry.player.Team
-  if mine == nil or theirs == nil then return true end
-  return mine ~= theirs
+  if entry.npc then return true end
+  local now = os.clock()
+  if now - mineAt > 0.5 then mineKey, mineAt = teamKey(B.LP, B.LP.Character), now end
+  local theirs = keyOf(entry)
+  if mineKey == nil or theirs == nil then return true end
+  return mineKey ~= theirs
 end
 function Roster.teamColor(entry)
-  local team = entry.player.Team
-  return team and team.TeamColor.Color or nil
+  local key = keyOf(entry)
+  if typeof(key) == "Instance" and key:IsA("Team") then return key.TeamColor.Color end
+  if typeof(key) == "BrickColor" then return key.Color end
+  return nil
 end
 end
 do -- 22_esp.lua
@@ -8052,10 +8250,11 @@ local order = {}          -- the roster, nearest first, when that matters
 local function colorFor(entry, o)
   if o.markTarget then
     if B.Aim and B.Aim.target == entry then return o.targetColor end
+    if B.Silent and B.Silent.target == entry then return o.targetColor end
     -- sticky aim / silent aim combat target: same highlight colour so sticky is obvious without the lasso
     local combat = B.DaHood and B.DaHood.combat
-    if combat and combat.target == entry.player then return o.targetColor end
-    if combat and combat.sticky and combat.sticky == entry.player then return o.targetColor end
+    if combat and entry.player and combat.target == entry.player then return o.targetColor end
+    if combat and entry.player and combat.sticky and combat.sticky == entry.player then return o.targetColor end
   end
   if Roster.isFriend(entry) then return o.friendColor end
   if o.seenTint and entry.seen then return o.seenColor end
@@ -8171,7 +8370,7 @@ local function step()
   chamsBudget = 28      -- the engine draws 31 highlights at most
 
   -- who is in play this frame, and how far off (one player's fault never stops the others)
-  local list = Roster.list
+  local list = Roster.view()
   local count = 0
   for _, entry in ipairs(list) do
     -- (live; or not, and whether that is a death: a death fades out, a mark or the range hides at once)
@@ -8319,8 +8518,8 @@ drawEntry = function(entry, index)
           info.x, info.y, info.w, info.h = cx - width * 0.5, y, width, height
           info.color, info.alpha = color, alpha
           local combat = B.DaHood and B.DaHood.combat
-          info.target = (B.Aim ~= nil and B.Aim.target == entry)
-            or (combat and (combat.target == entry.player or combat.sticky == entry.player)) or false
+          info.target = (B.Aim ~= nil and B.Aim.target == entry) or (B.Silent ~= nil and B.Silent.target == entry)
+            or (combat and entry.player ~= nil and (combat.target == entry.player or combat.sticky == entry.player)) or false
           info.name = named and (o.displayNames and entry.display or entry.name) or nil
           info.distance = distance
           info.health = entry.health and (entry.health / (entry.maxHealth or 100)) or nil
@@ -8664,6 +8863,7 @@ local function valid(entry, camPos)
   if O.teamCheck and not Roster.isEnemy(entry) then return false end
   if Roster.isFriend(entry) then return false end
   if O.skipShielded and entry.shielded then return false end
+  if O.skipDowned and Roster.isDowned(entry) then return false end
   if O.onlyMarked and Roster.anyTargets() and not Roster.isTarget(entry) then return false end
   return O.range >= FAR or (entry.root.Position - camPos).Magnitude <= O.range
 end
@@ -8700,7 +8900,7 @@ local function pick(camera, origin, now)
   end
   if now - lostAt < O.switchDelay / 1000 then return nil end
   local candidates = {}
-  for _, entry in ipairs(Roster.list) do
+  for _, entry in ipairs(Roster.view()) do
     if valid(entry, camPos) then
       local part, screen, distance = aimPoint(entry, camera, origin)
       if part and distance <= radius then candidates[#candidates + 1] = { entry, part, screen, rank(entry, distance, camPos), Roster.isTarget(entry) } end
@@ -8842,7 +9042,7 @@ local function step(dt)
     local hit = util.ray(ray.Origin, ray.Origin + ray.Direction * reach, rayParams)
     local model = hit and hit.Instance and hit.Instance:FindFirstAncestorOfClass("Model")
     local player = model and S.Players:GetPlayerFromCharacter(model)
-    local entry = player and Roster.byPlayer[player]
+    local entry = player and Roster.byPlayer[player] or (model and Roster.npcByModel[model])
     if entry and valid(entry, camera.CFrame.Position) and (not O.triggerHead or hit.Instance.Name == "Head") then
       -- on someone: how long for, and is it time for another shot
       if onWho ~= entry then onWho, onSince = entry, now end
@@ -8889,6 +9089,7 @@ function Aim.define()
   Config.define("aim.wallClear", false)
   Config.define("aim.ignoreFriends", true)
   Config.define("aim.skipShielded", true)
+  Config.define("aim.skipDowned", true)
   Config.define("aim.range", 2000)
   Config.define("aim.sticky", true)
   Config.define("aim.predict", false)
@@ -8915,7 +9116,7 @@ function Aim.start()
     showTarget = "aim.showTarget", markStyle = "aim.markStyle", snapline = "aim.snapline", targetInfo = "aim.targetInfo", smooth = "aim.smooth",
     split = "aim.split", smoothY = "aim.smoothY", sens = "aim.sens", deadzone = "aim.deadzone", offset = "aim.offset", priority = "aim.priority",
     onlyMarked = "aim.onlyMarked", switchDelay = "aim.switchDelay", teamCheck = "aim.teamCheck", wallCheck = "aim.wallCheck", wallClear = "aim.wallClear",
-    ignoreFriends = "aim.ignoreFriends", skipShielded = "aim.skipShielded", range = "aim.range", sticky = "aim.sticky", predict = "aim.predict",
+    ignoreFriends = "aim.ignoreFriends", skipShielded = "aim.skipShielded", skipDowned = "aim.skipDowned", range = "aim.range", sticky = "aim.sticky", predict = "aim.predict",
     lead = "aim.lead", bulletSpeed = "aim.bulletSpeed", drop = "aim.drop", trigger = "aim.trigger", triggerMode = "aim.triggerMode",
     triggerDelay = "aim.triggerDelay", triggerReact = "aim.triggerReact", triggerHead = "aim.triggerHead" })
   Aim.options = O
@@ -12963,9 +13164,120 @@ B.pages[#B.pages + 1] = function()
   end })
 end
 
+-- ---------------------------------------------------------------- Strafe
+-- Round the player you are after, in any game: a circle (with a chance now and then of turning back and swinging out), or hops to
+-- random spots about them. Whoever the aim assist has is the one, else the nearest valid player in range (marked targets first);
+-- friends, hidden, downed and (with Aim's team check) team mates are left out. Turn it on, or hold its key; when it stops the body
+-- goes back to where it was (if that is on).
+local Strafe = { started = false, active = false }
+B.Strafe = Strafe
+function Strafe.define()
+  Config.define("strafe.enabled", false)
+  Config.define("strafe.style", "circle")
+  Config.define("strafe.radius", 12)
+  Config.define("strafe.height", 0)
+  Config.define("strafe.speed", 4)
+  Config.define("strafe.hop", 0.15)
+  Config.define("strafe.random", 0.3)
+  Config.define("strafe.face", true)
+  Config.define("strafe.back", true)
+  Config.define("strafe.range", 300)
+  Config.define("strafe.source", "aim")
+end
+function Strafe.start()
+  if Strafe.started then return end
+  Strafe.started = true
+  Strafe.define()
+  Roster.start()
+  local RS = S.RunService
+  local O = Config.mirror({ enabled = "strafe.enabled", style = "strafe.style", radius = "strafe.radius", height = "strafe.height", speed = "strafe.speed",
+    hop = "strafe.hop", random = "strafe.random", face = "strafe.face", back = "strafe.back", range = "strafe.range", source = "strafe.source" })
+  Strafe.options = O
+  local target, angle, turn = nil, 0, 1
+  local hopAt, hopOffset, home = 0, nil, nil
+  local function usable(entry, rootPos)
+    if not (entry and entry.alive and entry.root and entry.root.Parent) then return false end
+    if Roster.isHidden(entry) or Roster.isFriend(entry) or Roster.isDowned(entry) then return false end
+    if Config.get("aim.teamCheck") and not Roster.isEnemy(entry) then return false end
+    return (entry.root.Position - rootPos).Magnitude <= O.range
+  end
+  local function choose(rootPos)
+    -- (the one it is on stays the one while they are still usable: no flicker between two close players)
+    if target and usable(target, rootPos) then return target end
+    target = nil
+    if O.source == "aim" then
+      for _, module in ipairs({ B.Aim, B.Silent }) do
+        local entry = module and module.target
+        if entry and usable(entry, rootPos) then target = entry; return target end
+      end
+    end
+    local best, bestRank
+    for _, entry in ipairs(Roster.list) do
+      if usable(entry, rootPos) then
+        local rank = (entry.root.Position - rootPos).Magnitude - (Roster.isTarget(entry) and 100000 or 0)
+        if not bestRank or rank < bestRank then best, bestRank = entry, rank end
+      end
+    end
+    target = best
+    return target
+  end
+  local function stop()
+    if not Strafe.active then return end
+    Strafe.active = false
+    target, hopOffset = nil, nil
+    local root = B.root and B.root()
+    if home and O.back and root then root.CFrame = home end
+    home = nil
+  end
+  B.onUnload:connect(stop)
+  B.connect(RS.Heartbeat, function(dt)
+    local character = B.LP.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not (O.enabled and humanoid and root and humanoid.Health > 0) then stop(); return end
+    local flight = B.Flight and B.Flight.state
+    if flight == "flying" or flight == "charging" or flight == "landing" then stop(); return end
+    local entry = choose(root.Position)
+    if not entry then stop(); return end
+    if not Strafe.active then
+      Strafe.active, home = true, root.CFrame
+      angle, turn, hopAt, hopOffset = math.atan2(root.Position.Z - entry.root.Position.Z, root.Position.X - entry.root.Position.X), 1, 0, nil
+    end
+    local centre = entry.root.Position
+    local at
+    local now = os.clock()
+    if O.style == "random" then
+      -- a new spot every frame, anywhere in a shell about them: 30% to all of Distance away, and up or down by a few studs (Random: more)
+      local around = math.random() * math.pi * 2
+      local reach = O.radius * (0.3 + math.random() * 0.7)
+      at = centre + Vector3.new(math.cos(around) * reach, O.height + (math.random() * 2 - 1) * (2 + 8 * O.random), math.sin(around) * reach)
+    elseif O.style == "hop" then
+      if not hopOffset or now >= hopAt then
+        hopAt = now + math.max(O.hop, 0.03) * (0.7 + math.random() * 0.6)
+        local around = math.random() * math.pi * 2
+        local reach = O.radius * (0.65 + math.random() * 0.35)
+        hopOffset = Vector3.new(math.cos(around) * reach, O.height + (math.random() * 2 - 1) * 2.5 * math.max(O.random, 0.2), math.sin(around) * reach)
+      end
+      at = centre + hopOffset
+    else
+      -- the circle: now and then (Random) it turns back, and the radius breathes a little
+      if math.random() < O.random * dt then turn = -turn end
+      angle = angle + turn * O.speed * dt
+      local reach = O.radius * (1 + math.sin(now * 1.7) * 0.12 * O.random)
+      at = centre + Vector3.new(math.cos(angle) * reach, O.height, math.sin(angle) * reach)
+    end
+    root.CFrame = O.face and CFrame.lookAt(at, Vector3.new(centre.X, at.Y, centre.Z)) or (CFrame.new(at) * (root.CFrame - root.CFrame.Position))
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+  end, "strafe")
+  Config.on("strafe.enabled", function(on) if not on then stop() end end)
+end
+
 -- ---------------------------------------------------------------- Combat
 B.pages[#B.pages + 1] = function()
   Aim.start()
+  if B.Silent then B.Silent.start() end
+  Strafe.start()
   Move.start()
   Window.page({ id = "combat", title = "Combat", icon = "crosshair", group = GROUP, order = 210, build = function(page)
     local aim = page:section({ title = "Aim assist", icon = "target", column = 1, weight = 7 })
@@ -12992,7 +13304,23 @@ B.pages[#B.pages + 1] = function()
     pick:slider({ id = "aim.range", label = "Range", desc = "All the way right is no limit.", min = 25, max = Aim.FAR, step = 25, curve = 3.2, valueWidth = 84, format = reach(Aim.FAR) })
     pick:toggle({ id = "aim.sticky", label = "Stay on one target", desc = "Keeps the same player until they leave the circle.", bindable = false })
     pick:slider({ id = "aim.switchDelay", label = "Wait before the next target", desc = "After one goes down.", min = 0, max = 1500, step = 25, suffix = " ms" })
+    pick:toggle({ id = "players.npcs", label = "Include NPCs", desc = "Also aim at, and draw, bots and mobs: anything with a humanoid that no player owns. Up to 150.", bindable = false })
     pick:toggle({ id = "aim.onlyMarked", label = "Only marked targets", desc = "If anyone is marked as a target in the Players tab, no one else is aimed at.", bindable = false })
+
+    local strafe = page:section({ title = "Strafe", icon = "rotate-cw", column = 2, weight = 6 })
+    strafe:toggle({ id = "strafe.enabled", label = "Strafe", desc = "Goes round your target. Bind it as hold, or leave it on." })
+    strafe:segmented({ id = "strafe.style", label = "Style", tip = "Circle: round and round. Hop: a random spot every few frames. Random: a new random spot every frame.",
+      options = { { "circle", "Circle" }, { "hop", "Hop" }, { "random", "Random" } }, width = 250 })
+    strafe:dropdown({ id = "strafe.source", label = "Who", desc = "The aim assist's target when it has one, or always the nearest.",
+      options = { { "aim", "Aim target, else nearest" }, { "nearest", "Nearest" } } })
+    strafe:slider({ id = "strafe.radius", label = "Distance", desc = "How far from them.", min = 2, max = 80, step = 1, suffix = " st" })
+    strafe:slider({ id = "strafe.height", label = "Height", desc = "Over them (under, if below zero).", min = -10, max = 60, step = 1, suffix = " st" })
+    strafe:slider({ id = "strafe.speed", label = "Speed", desc = "Circle only: turns about them, radians a second.", min = 0.5, max = 40, step = 0.5, curve = 2 })
+    strafe:slider({ id = "strafe.hop", label = "Hop every", desc = "Hop only: how long it stays at each spot.", min = 0.03, max = 1, step = 0.01, suffix = " s" })
+    strafe:slider({ id = "strafe.random", label = "Random", desc = "Circle: how often it turns back and swings out. Hop and Random: how much the height varies.", min = 0, max = 1, step = 0.05 })
+    strafe:slider({ id = "strafe.range", label = "Range", desc = "Only players this close to you.", min = 25, max = 2000, step = 25, curve = 2.4, suffix = " st" })
+    strafe:toggle({ id = "strafe.face", label = "Face them", tip = "Turns to look at them the whole time.", bindable = false })
+    strafe:toggle({ id = "strafe.back", label = "Go back after", tip = "When it stops, you are where you started.", bindable = false })
 
     local checks = page:section({ title = "Checks", icon = "shield-check", column = 1, weight = 4 })
     checks:toggle({ id = "aim.teamCheck", label = "Skip teammates", tip = "Never aims at your team.", bindable = false })
@@ -13001,6 +13329,7 @@ B.pages[#B.pages + 1] = function()
     end })
     checks:toggle({ id = "aim.ignoreFriends", label = "Skip friends", desc = "Friends are marked in the Players tab.", bindable = false })
     checks:toggle({ id = "aim.skipShielded", label = "Skip spawn protection", desc = "Anyone still inside a force field.", bindable = false })
+    checks:toggle({ id = "aim.skipDowned", label = "Skip knocked players", desc = "Down but not dead, in games that have it (Da Hood and the ones built like it).", bindable = false })
 
     local lead = page:section({ title = "Prediction", icon = "activity", column = 2, weight = 3 })
     lead:toggle({ id = "aim.predict", label = "Lead moving targets", desc = "Aims where they will be: your ping plus the extras below.", children = function(sub)
@@ -13035,6 +13364,34 @@ B.pages[#B.pages + 1] = function()
       trigger:toggle({ id = "aim.triggerHead", label = "Heads only", tip = "Only shoots when on a head.", bindable = false })
     else
       trigger:note({ icon = "info", text = "This executor cannot send mouse clicks, so the triggerbot is unavailable here." })
+    end
+
+    local silent = page:section({ title = "Silent aim", icon = "crosshair", column = 1, weight = 8 })
+    if B.Silent and B.Silent.supported then
+      silent:toggle({ id = "silent.enabled", label = "Silent aim", desc = "Your shots go to the player nearest your crosshair. The camera does not move." })
+      silent:segmented({ id = "silent.mode", label = "Active", tip = "Always on, or only while you hold the key.", options = { { "always", "Always" }, { "hold", "While held" } }, width = 226 })
+      silent:keybind({ id = "silent.key", label = "Key", desc = "Used by While held." })
+      silent:dropdown({ id = "silent.part", label = "Aim at", desc = "Which part the shots go to.", options = { { "head", "Head" }, { "torso", "Torso" }, { "root", "Centre" }, { "random", "Random" } } })
+      silent:slider({ id = "silent.fov", label = "Field of view", desc = "Only players inside this circle. All the way right is the whole screen.", min = 10, max = Aim.WHOLE, step = 5, curve = 2, valueWidth = 96,
+        format = function(v) return v >= Aim.WHOLE and "Whole screen" or (util.comma(v) .. " px") end })
+      silent:slider({ id = "silent.range", label = "Range", desc = "All the way right is no limit.", min = 25, max = Aim.FAR, step = 25, curve = 3.2, valueWidth = 84, format = reach(Aim.FAR) })
+      silent:slider({ id = "silent.hitChance", label = "Hit chance", desc = "How often the shots go to the target. Less looks more natural.", min = 1, max = 100, step = 1, suffix = "%" })
+      silent:slider({ id = "silent.predict", label = "Lead moving targets", desc = "Aims this far ahead of where they run.", min = 0, max = 500, step = 5, suffix = " ms" })
+      silent:toggle({ id = "silent.teamCheck", label = "Skip teammates", bindable = false })
+      silent:toggle({ id = "silent.wallCheck", label = "Skip players behind walls", bindable = false })
+      silent:toggle({ id = "silent.ignoreFriends", label = "Skip friends", bindable = false })
+      silent:toggle({ id = "silent.skipDowned", label = "Skip knocked players", desc = "Down but not dead, in games that have it.", bindable = false })
+      silent:toggle({ id = "silent.showFov", label = "Show the circle", bindable = false })
+      silent:toggle({ id = "silent.useModule", label = "Game's own aim", desc = "Da Hood and games built like it: the gun module is asked where it points, and answers with the target. Works without hooks.", bindable = false })
+      silent:toggle({ id = "silent.useRays", label = "Bullet rays", desc = "Raycast and FindPartOnRay: most guns. Switch off what a game does not use if shots look wrong. Needs hookmetamethod.", bindable = false })
+      silent:toggle({ id = "silent.wallbang", label = "Wallbang", desc = "Bullet rays: a shot turned toward the target can touch nothing but the target, so walls do not stop it. Only works where the game trusts what your client says it hit. Turn off 'Skip players behind walls', and use 'While held'.", bindable = false })
+      silent:toggle({ id = "silent.everyRay", label = "Redirect every ray", desc = "Not only the ones that run the way you aim. Try it if shots still miss; it can also bend rays the game uses for other things.", bindable = false })
+      silent:button({ label = "What it caught", tip = "Shows which ways of shooting the game used while you had a target, and how many it turned.", text = "Show", bindable = false,
+        run = function() B.Window.toast({ title = "Silent aim", text = B.Silent.report(), icon = "crosshair", time = 8 }) end })
+      silent:toggle({ id = "silent.useCamera", label = "Camera rays", desc = "Games that build the shot from the cursor.", bindable = false })
+      silent:toggle({ id = "silent.useMouse", label = "Mouse.Hit", desc = "Games that read the old mouse.", bindable = false })
+    else
+      silent:note({ icon = "info", text = "This executor has no hookmetamethod, so silent aim is unavailable here." })
     end
   end })
 end
@@ -13455,6 +13812,365 @@ end
 local NAMES = { "visuals", "combat", "movement", "players", "world" }
 B.universalPages = B.universalPages or {}
 for index = firstPage, #B.pages do B.universalPages[B.pages[index]] = NAMES[index - firstPage + 1] or true end
+end
+do -- 41_silent.lua
+-- ============================================================================
+--  41 silent   silent aim: shots go to the target, the camera stays where you put it
+--
+--  Nothing here moves your camera or your mouse. The game asks the engine where a shot goes, and this answers with the target:
+--    * Raycast and the older FindPartOnRay calls, when the ray runs the way you are pointing (the usual gun, in any game)
+--    * Camera:ViewportPointToRay / ScreenPointToRay (games that build the shot from the cursor)
+--    * Mouse.Hit and Mouse.Target (games that still read the old mouse)
+--  A ray that is short or points elsewhere (the ground under your feet, a door check) is left alone, so the game still works.
+--  Which of the three a game uses differs from game to game, so each can be switched off. It needs an executor with
+--  hookmetamethod. Nothing is hooked until Silent aim is first switched on.
+-- ============================================================================
+local S, util, Motion, T, UI, Config, Roster = B.S, B.util, B.Motion, B.T, B.UI, B.Config, B.Roster
+local UIS = S.UserInputService
+local Silent = { target = nil }
+B.Silent = Silent
+-- Two ways to redirect a shot: hooks on the engine's ray calls (needs hookmetamethod), and the game's own aim function, for games built
+-- like Da Hood (a gun asks GunHandler.getAim where it points): that one needs nothing but require.
+Silent.canHook = type(hookmetamethod) == "function" and type(getnamecallmethod) == "function"
+Silent.supported = true
+
+local O
+local cam, mouseObj
+local aimPos, aimPart                 -- what the hooks answer with (nil: answer honestly)
+local cursorDir = Vector3.new(0, 0, -1)
+local camPos = Vector3.zero
+local rayParams
+local gui, ring, ringStroke
+local rollAt, hitNow, partPick = 0, true, "head"
+local running = false
+
+local checkcaller_ = type(checkcaller) == "function" and checkcaller or function() return false end
+local newcclosure_ = type(newcclosure) == "function" and newcclosure or function(f) return f end
+local PICKS = { "head", "torso", "root" }
+
+function Silent.define()
+  Config.define("silent.enabled", false)
+  Config.define("silent.mode", "always")
+  Config.define("silent.key", "MouseButton2")
+  Config.define("silent.fov", 200)
+  Config.define("silent.showFov", true)
+  Config.define("silent.range", 2000)
+  Config.define("silent.part", "head")
+  Config.define("silent.hitChance", 100)
+  Config.define("silent.predict", 0)
+  Config.define("silent.teamCheck", true)
+  Config.define("silent.wallCheck", false)
+  Config.define("silent.ignoreFriends", true)
+  Config.define("silent.useRays", true)
+  Config.define("silent.wallbang", false)
+  Config.define("silent.useCamera", true)
+  Config.define("silent.useMouse", true)
+  Config.define("silent.useModule", true)
+  Config.define("silent.everyRay", false)
+  Config.define("silent.skipDowned", true)
+end
+
+-- the ray the game asked for, turned toward the target: nil when it should be left alone
+-- (what it has seen while a target was held, and what it turned: the "What it caught" button reads these)
+local stats = { seen = {}, turned = {} }
+Silent.stats = stats
+local function redirect(origin, direction, method, unit)
+  stats.seen[method] = (stats.seen[method] or 0) + 1
+  local length = direction.Magnitude
+  -- (the ray of a gun runs the way you aim, and is long; the ground under your feet, a door check are not. "Every ray" skips the second test.
+  -- A camera ray (ViewportPointToRay, ScreenPointToRay) is a UNIT ray: its direction is 1 long by definition, so that test turned all of
+  -- them away, 2828 seen and none turned in the report, and a game that builds its shot from the cursor was never redirected.)
+  if length < 0.001 then return nil end
+  if not unit and length < (O.everyRay and 3 or 10) then return nil end
+  if not O.everyRay and direction.Unit:Dot(cursorDir) < 0.5 then return nil end
+  local to = aimPos - origin
+  local distance = to.Magnitude
+  if distance < 0.001 then return nil end
+  stats.turned[method] = (stats.turned[method] or 0) + 1
+  if unit then return (to / distance) * length end        -- still a unit ray, now pointing at the target
+  return (to / distance) * math.max(length, distance * 1.05)
+end
+
+-- Wallbang: a ray that was turned toward the target is let touch ONLY the target's body, so the wall between does not stop it. (Kept per
+-- target: the params are made once, not for every one of the thousands of rays a game casts.) It counts in the report as "wallbang".
+local wallFor, wallParams
+local function wallbangParams()
+  local entry = Silent.target
+  local character = entry and entry.character
+  if not (character and character.Parent) then return nil end
+  if wallFor ~= character then
+    wallFor = character
+    wallParams = RaycastParams.new()
+    wallParams.FilterType = Enum.RaycastFilterType.Include
+    wallParams.FilterDescendantsInstances = { character }
+    wallParams.IgnoreWater = true
+  end
+  stats.seen.wallbang = (stats.seen.wallbang or 0) + 1
+  stats.turned.wallbang = (stats.turned.wallbang or 0) + 1
+  return wallParams
+end
+
+local function installRays()
+  if Silent.hooked then return true end
+  local ok, err = pcall(function()
+    local oldNamecall
+    oldNamecall = hookmetamethod(game, "__namecall", newcclosure_(function(self, ...)
+      if aimPos and not checkcaller_() then
+        local method = getnamecallmethod()
+        if method == "Raycast" then
+          if O.useRays and self == workspace then
+            local origin, direction, params = ...
+            if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" then
+              local fixed = redirect(origin, direction, "Raycast")
+              if fixed then
+                if O.wallbang then params = wallbangParams() or params end
+                return oldNamecall(self, origin, fixed, params)
+              end
+            end
+          end
+        elseif method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
+          if O.useRays and self == workspace then
+            local ray = ...
+            if typeof(ray) == "Ray" then
+              local fixed = redirect(ray.Origin, ray.Direction, method)
+              if fixed and O.wallbang then
+                local only = wallbangParams()
+                if only then
+                  -- (called as a plain function, not a method call: it does not come back through this hook)
+                  local ok, hit, position, normal, material = pcall(workspace.FindPartOnRayWithWhitelist, workspace, Ray.new(ray.Origin, fixed), { Silent.target.character }, true)
+                  if ok then return hit, position, normal, material end
+                end
+              end
+              if fixed then
+                local args = table.pack(...)
+                args[1] = Ray.new(ray.Origin, fixed)
+                return oldNamecall(self, table.unpack(args, 1, args.n))
+              end
+            end
+          end
+        elseif method == "ViewportPointToRay" or method == "ScreenPointToRay" then
+          if O.useCamera and self == cam then
+            local ray = oldNamecall(self, ...)
+            if typeof(ray) == "Ray" then
+              local fixed = redirect(ray.Origin, ray.Direction, method, true)
+              if fixed then return Ray.new(ray.Origin, fixed) end
+            end
+            return ray
+          end
+        end
+      end
+      return oldNamecall(self, ...)
+    end))
+    local oldIndex
+    oldIndex = hookmetamethod(game, "__index", newcclosure_(function(self, key)
+      -- (every property read in the game comes through here: the cheap tests come first)
+      if aimPos and (key == "Hit" or key == "Target") and self == mouseObj and O.useMouse and not checkcaller_() then
+        stats.seen["Mouse." .. key] = (stats.seen["Mouse." .. key] or 0) + 1
+        stats.turned["Mouse." .. key] = (stats.turned["Mouse." .. key] or 0) + 1
+        if key == "Hit" then return CFrame.new(aimPos) end
+        return aimPart
+      end
+      return oldIndex(self, key)
+    end))
+  end)
+  if not ok then B.fault("silent.hook", err); return false end
+  Silent.hooked = true
+  return true
+end
+
+-- The game's own aim function: found in the game's modules by name, and in memory by shape (getAim next to shotgunSpread or getCanShoot).
+-- A gun asks it where it points as it fires; ours answers with the target. Found tables are kept so they can be put back.
+local gunHooks = {}
+local function wrapGun(tbl)
+  local original = rawget(tbl, "getAim")
+  if type(original) ~= "function" or gunHooks[tbl] then return false end
+  local function ours(origin, range, ...)
+    local point = aimPos
+    if point and O.useModule and B.alive and typeof(origin) == "Vector3" then
+      local off = point - origin
+      if off.Magnitude > 0.05 then
+        stats.turned.getAim = (stats.turned.getAim or 0) + 1
+        return off.Unit, off.Magnitude
+      end
+    end
+    return original(origin, range, ...)
+  end
+  local ok = pcall(function() tbl.getAim = ours end)
+  if not ok or rawget(tbl, "getAim") ~= ours then return false end
+  gunHooks[tbl] = { original = original, ours = ours }
+  return true
+end
+local function huntGuns()
+  local found = 0
+  local function try(tbl) if wrapGun(tbl) then found = found + 1 end end
+  local ok = pcall(function()
+    for _, object in ipairs(S.ReplicatedStorage:GetDescendants()) do
+      if object:IsA("ModuleScript") then
+        local name = string.lower(object.Name)
+        if string.find(name, "gun", 1, true) or string.find(name, "weapon", 1, true) then
+          local good, result = pcall(require, object)
+          if good and type(result) == "table" then try(result) end
+        end
+      end
+    end
+  end)
+  if type(getgc) == "function" then
+    pcall(function()
+      local seen = 0
+      for _, value in ipairs(getgc(true)) do
+        if type(value) == "table" and type(rawget(value, "getAim")) == "function" and (rawget(value, "shotgunSpread") ~= nil or rawget(value, "getCanShoot") ~= nil) then try(value) end
+        seen = seen + 1
+        if seen % 6000 == 0 then task.wait() end
+      end
+    end)
+  end
+  return found
+end
+local function install()
+  if Silent.installed then return true end
+  Silent.installed = true
+  local rays = Silent.canHook and installRays() or false
+  -- (on a thread of its own: a game without it would hold everything back; tried again, as a game may load its guns late)
+  task.spawn(function()
+    B.identity()
+    local total = huntGuns()
+    for _, wait in ipairs({ 4, 10 }) do
+      if total > 0 or not B.alive then break end
+      task.wait(wait)
+      total = total + huntGuns()
+    end
+    Silent.guns = total
+    if total == 0 and not rays and B.alive then
+      B.Window.toast({ title = "Silent aim", text = "found nothing to redirect: no hooks here, and no gun module in this game", icon = "triangle-alert" })
+    end
+  end)
+  return true
+end
+
+local function visible(entry, point)
+  rayParams.FilterDescendantsInstances = { B.LP.Character, entry.character }
+  return util.ray(camPos, point, rayParams) == nil
+end
+
+local function partOf(entry)
+  local choice = O.part
+  if choice == "random" then choice = partPick end
+  local joints = entry.joints or {}
+  if choice == "torso" then return joints.UpperTorso or joints.Torso or entry.root end
+  if choice == "root" then return entry.root end
+  return entry.head or entry.root
+end
+
+local function step()
+  cam = workspace.CurrentCamera
+  if not cam then aimPos, aimPart, Silent.target = nil, nil, nil; return end
+  camPos = cam.CFrame.Position
+  local locked = UIS.MouseBehavior == Enum.MouseBehavior.LockCenter
+  local origin = locked and cam.ViewportSize * 0.5 or UIS:GetMouseLocation()
+  local ray = cam:ViewportPointToRay(origin.X, origin.Y)
+  cursorDir = ray.Direction.Unit
+  local radius = O.fov >= B.Aim.WHOLE and math.huge or O.fov
+
+  if ring then
+    local show = O.showFov and radius ~= math.huge
+    if ring.Visible ~= show then ring.Visible = show end
+    if show then
+      ring.Position = UDim2.fromOffset(origin.X, origin.Y)
+      ring.Size = UDim2.fromOffset(radius * 2, radius * 2)
+      if ringStroke.Color ~= T.accent then ringStroke.Color = T.accent end
+    end
+  end
+
+  local now = os.clock()
+  if now - rollAt > 0.2 then
+    rollAt = now
+    hitNow = O.hitChance >= 100 or math.random() * 100 < O.hitChance
+    partPick = PICKS[math.random(#PICKS)]
+  end
+  local on = O.mode == "always" or Config.keyDown(O.key)
+  if not on or B.Window.anyOpen() or not hitNow then aimPos, aimPart, Silent.target = nil, nil, nil; return end
+
+  local best, bestPart, bestD
+  for _, entry in ipairs(Roster.view()) do
+    local root = entry.root
+    if entry.alive and root and root.Parent and not Roster.isHidden(entry) and not (O.teamCheck and not Roster.isEnemy(entry)) and not (O.skipDowned and Roster.isDowned(entry))
+      and not (O.ignoreFriends and Roster.isFriend(entry)) and (O.range >= B.Aim.FAR or (root.Position - camPos).Magnitude <= O.range) then
+      local part = partOf(entry)
+      if part then
+        local p = cam:WorldToViewportPoint(part.Position)
+        if p.Z > 0 then
+          local d = (Vector2.new(p.X, p.Y) - origin).Magnitude
+          if d <= radius and (not bestD or d < bestD) and (not O.wallCheck or visible(entry, part.Position)) then
+            best, bestPart, bestD = entry, part, d
+          end
+        end
+      end
+    end
+  end
+  if not best then aimPos, aimPart, Silent.target = nil, nil, nil; return end
+  local point = bestPart.Position
+  if O.predict > 0 and best.root then point = point + best.root.AssemblyLinearVelocity * (O.predict / 1000) end
+  aimPos, aimPart, Silent.target = point, bestPart, best
+end
+
+local function refresh()
+  local need = O.enabled
+  if need == running then return end
+  if need then
+    install()
+    running = true
+    S.RunService:BindToRenderStep("BasedSilent", Enum.RenderPriority.Camera.Value + 2, function()
+      local ok, err = pcall(step)
+      if not ok then B.fault("silent", err); Config.set("silent.enabled", false) end
+    end)
+  else
+    running = false
+    pcall(function() S.RunService:UnbindFromRenderStep("BasedSilent") end)
+    aimPos, aimPart, Silent.target = nil, nil, nil
+    if ring then ring.Visible = false end
+  end
+end
+
+-- "what it caught": for each way of shooting, the calls seen while a target was held and how many were turned
+function Silent.report()
+  local names, lines = {}, {}
+  for name in pairs(stats.seen) do names[#names + 1] = name end
+  for name in pairs(stats.turned) do if stats.seen[name] == nil then names[#names + 1] = name end end
+  table.sort(names)
+  for _, name in ipairs(names) do lines[#lines + 1] = string.format("%s %d/%d", name, stats.turned[name] or 0, stats.seen[name] or 0) end
+  local text = #lines > 0 and table.concat(lines, "  ·  ") or "nothing yet: hold a target in the circle and shoot"
+  return string.format("%s%s  ·  gun modules: %s  ·  target: %s", text, "", tostring(Silent.guns or "searching"), Silent.target and Silent.target.name or "none")
+end
+
+function Silent.start()
+  if Silent.started then return end
+  Silent.started = true
+  Silent.define()
+  rayParams = RaycastParams.new()
+  rayParams.FilterType = Enum.RaycastFilterType.Exclude
+  rayParams.IgnoreWater = true
+  O = Config.mirror({ enabled = "silent.enabled", mode = "silent.mode", key = "silent.key", fov = "silent.fov", showFov = "silent.showFov", range = "silent.range",
+    part = "silent.part", hitChance = "silent.hitChance", predict = "silent.predict", teamCheck = "silent.teamCheck", wallCheck = "silent.wallCheck",
+    ignoreFriends = "silent.ignoreFriends", useRays = "silent.useRays", useCamera = "silent.useCamera", useMouse = "silent.useMouse",
+    useModule = "silent.useModule", skipDowned = "silent.skipDowned", everyRay = "silent.everyRay", wallbang = "silent.wallbang" })
+  Roster.start()
+  pcall(function() mouseObj = B.LP:GetMouse() end)
+  gui = B.screen(8499)
+  ring = UI.frame(gui, { Name = "SilentFov", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(400, 400), BackgroundTransparency = 1, Visible = false })
+  UI.corner(ring, true)
+  ringStroke = Instance.new("UIStroke")
+  ringStroke.Thickness, ringStroke.Transparency, ringStroke.Parent = 1.25, 0.35, ring
+  Config.on("silent.enabled", refresh)
+  B.own(function()
+    for tbl, hook in pairs(gunHooks) do
+      pcall(function() if rawget(tbl, "getAim") == hook.ours then tbl.getAim = hook.original end end)
+    end
+    aimPos, aimPart = nil, nil
+    running = false
+    pcall(function() S.RunService:UnbindFromRenderStep("BasedSilent") end)
+  end)
+  refresh()
+end
 end
 do -- 44_aac.lua
 -- ============================================================================
