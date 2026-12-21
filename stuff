@@ -8883,6 +8883,13 @@ end
 local function pick(camera, origin, now)
   local camPos = camera.CFrame.Position
   local radius = O.fov >= WHOLE and math.huge or O.fov
+  -- while Strafe goes round someone, the aim stays on them: out of the circle, behind a wall or behind the camera as they may be
+  local pinned = B.Strafe and B.Strafe.active and B.Strafe.target
+  if pinned and Config.get("strafe.lockAim") and valid(pinned, camPos) then
+    local joints = pinned.joints
+    local part = (wantParts.head and pinned.head) or (wantParts.torso and (joints.UpperTorso or joints.Torso)) or (wantParts.root and pinned.root) or pinned.head or pinned.root
+    if part then return pinned, part, camera:WorldToViewportPoint(part.Position + Vector3.new(0, O.offset, 0)) end
+  end
   -- keep the current target while it stays valid and close to the crosshair
   local current = Aim.target
   if current then
@@ -13183,6 +13190,7 @@ function Strafe.define()
   Config.define("strafe.back", true)
   Config.define("strafe.range", 300)
   Config.define("strafe.source", "aim")
+  Config.define("strafe.lockAim", true)
 end
 function Strafe.start()
   if Strafe.started then return end
@@ -13203,7 +13211,7 @@ function Strafe.start()
   end
   local function choose(rootPos)
     -- (the one it is on stays the one while they are still usable: no flicker between two close players)
-    if target and usable(target, rootPos) then return target end
+    if target and usable(target, rootPos) then Strafe.target = target; return target end
     target = nil
     if O.source == "aim" then
       for _, module in ipairs({ B.Aim, B.Silent }) do
@@ -13219,12 +13227,13 @@ function Strafe.start()
       end
     end
     target = best
+    Strafe.target = target
     return target
   end
   local function stop()
     if not Strafe.active then return end
     Strafe.active = false
-    target, hopOffset = nil, nil
+    target, hopOffset, Strafe.target = nil, nil, nil
     local root = B.root and B.root()
     if home and O.back and root then root.CFrame = home end
     home = nil
@@ -13273,11 +13282,100 @@ function Strafe.start()
   Config.on("strafe.enabled", function(on) if not on then stop() end end)
 end
 
+-- ---------------------------------------------------------------- Anti aim
+-- How your body is turned, for the ones aiming at you: Yaw (which way it faces, set from where your camera looks: Forward, Backward, or
+-- Jitter, which flips side to side about Forward or Backward) and Pitch (the head tipped Up or Down, or Zero: level). Your camera and
+-- your walking are not touched; the body turns, and the head is the neck joint's own offset. Off, it is all put back.
+local AntiAim = { started = false }
+B.AntiAim = AntiAim
+function AntiAim.define()
+  Config.define("antiaim.enabled", false)
+  Config.define("antiaim.yaw", "off")
+  Config.define("antiaim.pitch", "off")
+  Config.define("antiaim.pitchAmount", 80)
+  Config.define("antiaim.flipPitch", false)
+  Config.define("antiaim.jitterBase", "forward")
+  Config.define("antiaim.jitterRange", 90)
+  Config.define("antiaim.jitterSpeed", 8)
+end
+function AntiAim.start()
+  if AntiAim.started then return end
+  AntiAim.started = true
+  AntiAim.define()
+  local O = Config.mirror({ enabled = "antiaim.enabled", yaw = "antiaim.yaw", pitch = "antiaim.pitch", pitchAmount = "antiaim.pitchAmount",
+    flipPitch = "antiaim.flipPitch", jitterBase = "antiaim.jitterBase", jitterRange = "antiaim.jitterRange", jitterSpeed = "antiaim.jitterSpeed" })
+  AntiAim.options = O
+  local neck, neckOriginal, humanoidTurned
+  local function restore()
+    if neck and neck.Parent and neckOriginal then neck.C0 = neckOriginal end
+    neck, neckOriginal = nil, nil
+    if humanoidTurned and humanoidTurned.Parent then humanoidTurned.AutoRotate = true end
+    humanoidTurned = nil
+  end
+  B.onUnload:connect(restore)
+  local sign, flipAt = 1, 0
+  B.connect(S.RunService.Heartbeat, function()
+    local character = B.LP.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local camera = workspace.CurrentCamera
+    local flight = B.Flight and B.Flight.state
+    if not (O.enabled and humanoid and root and camera and humanoid.Health > 0) or humanoid.SeatPart or flight == "flying" or flight == "charging" or flight == "landing" then
+      restore()
+      return
+    end
+    -- yaw: from where the camera looks, level
+    local strafing = B.Strafe and B.Strafe.active
+    if O.yaw ~= "off" and not strafing then
+      local look = camera.CFrame.LookVector
+      local flat = Vector3.new(look.X, 0, look.Z)
+      if flat.Magnitude > 0.01 then
+        local base = CFrame.lookAt(root.Position, root.Position + flat)
+        local turn = 0
+        if O.yaw == "backward" then
+          turn = math.pi
+        elseif O.yaw == "jitter" then
+          local now = os.clock()
+          if now >= flipAt then
+            sign = -sign
+            flipAt = now + 1 / math.max(O.jitterSpeed, 0.5)
+          end
+          turn = (O.jitterBase == "backward" and math.pi or 0) + sign * math.rad(O.jitterRange)
+        end
+        humanoid.AutoRotate = false
+        humanoidTurned = humanoid
+        root.CFrame = base * CFrame.Angles(0, turn, 0)
+      end
+    elseif humanoidTurned then
+      humanoidTurned.AutoRotate = true
+      humanoidTurned = nil
+    end
+    -- pitch: the neck joint's own offset, tipped about the body's side to side axis
+    local joint = character:FindFirstChild("Neck", true)
+    if joint and joint:IsA("Motor6D") then
+      if neck ~= joint then
+        if neck and neck.Parent and neckOriginal then neck.C0 = neckOriginal end
+        neck, neckOriginal = joint, joint.C0
+      end
+      if O.pitch == "off" then
+        if neck.C0 ~= neckOriginal then neck.C0 = neckOriginal end
+      else
+        local degrees = O.pitch == "zero" and 0 or (O.pitch == "up" and O.pitchAmount or -O.pitchAmount)
+        if O.flipPitch then degrees = -degrees end
+        local at = neckOriginal.Position
+        neck.C0 = CFrame.new(at) * CFrame.Angles(math.rad(degrees), 0, 0) * (neckOriginal - at)
+      end
+    end
+  end, "antiaim")
+  Config.on("antiaim.enabled", function(on) if not on then restore() end end)
+end
+
 -- ---------------------------------------------------------------- Combat
 B.pages[#B.pages + 1] = function()
   Aim.start()
   if B.Silent then B.Silent.start() end
   Strafe.start()
+  AntiAim.start()
   Move.start()
   Window.page({ id = "combat", title = "Combat", icon = "crosshair", group = GROUP, order = 210, build = function(page)
     local aim = page:section({ title = "Aim assist", icon = "target", column = 1, weight = 7 })
@@ -13319,8 +13417,22 @@ B.pages[#B.pages + 1] = function()
     strafe:slider({ id = "strafe.hop", label = "Hop every", desc = "Hop only: how long it stays at each spot.", min = 0.03, max = 1, step = 0.01, suffix = " s" })
     strafe:slider({ id = "strafe.random", label = "Random", desc = "Circle: how often it turns back and swings out. Hop and Random: how much the height varies.", min = 0, max = 1, step = 0.05 })
     strafe:slider({ id = "strafe.range", label = "Range", desc = "Only players this close to you.", min = 25, max = 2000, step = 25, curve = 2.4, suffix = " st" })
+    strafe:toggle({ id = "strafe.lockAim", label = "Keep aim on them", tip = "While strafing, the aim assist and silent aim stay on this player: not dropped for leaving the circle or being behind you.", bindable = false })
     strafe:toggle({ id = "strafe.face", label = "Face them", tip = "Turns to look at them the whole time.", bindable = false })
     strafe:toggle({ id = "strafe.back", label = "Go back after", tip = "When it stops, you are where you started.", bindable = false })
+
+    local anti = page:section({ title = "Anti aim", icon = "shuffle", column = 1, weight = 6 })
+    anti:toggle({ id = "antiaim.enabled", label = "Anti aim", desc = "Turns your body and head away from where you look, to throw off whoever aims at you." })
+    anti:segmented({ id = "antiaim.yaw", label = "Yaw", tip = "Which way your body faces. Forward: where you look. Backward: away from it. Jitter: flips side to side.",
+      options = { { "off", "Off" }, { "forward", "Forward" }, { "backward", "Backward" }, { "jitter", "Jitter" } }, width = 330 })
+    anti:segmented({ id = "antiaim.jitterBase", label = "Jitter about", tip = "Jitter swings round this: forward, or backward.",
+      options = { { "forward", "Forward" }, { "backward", "Backward" } }, width = 210 })
+    anti:slider({ id = "antiaim.jitterRange", label = "Jitter range", desc = "How far to each side it flips.", min = 5, max = 180, step = 5, suffix = "°" })
+    anti:slider({ id = "antiaim.jitterSpeed", label = "Jitter speed", desc = "Flips a second.", min = 1, max = 30, step = 1, suffix = " /s" })
+    anti:segmented({ id = "antiaim.pitch", label = "Pitch", tip = "Your head: tipped up, tipped down, or level (zero).",
+      options = { { "off", "Off" }, { "up", "Up" }, { "down", "Down" }, { "zero", "Zero" } }, width = 270 })
+    anti:slider({ id = "antiaim.pitchAmount", label = "Pitch amount", desc = "For Up and Down.", min = 5, max = 89, step = 1, suffix = "°" })
+    anti:toggle({ id = "antiaim.flipPitch", label = "Flip pitch", tip = "If Up looks down in this game, turn this on.", bindable = false })
 
     local checks = page:section({ title = "Checks", icon = "shield-check", column = 1, weight = 4 })
     checks:toggle({ id = "aim.teamCheck", label = "Skip teammates", tip = "Never aims at your team.", bindable = false })
@@ -13377,6 +13489,9 @@ B.pages[#B.pages + 1] = function()
       silent:slider({ id = "silent.range", label = "Range", desc = "All the way right is no limit.", min = 25, max = Aim.FAR, step = 25, curve = 3.2, valueWidth = 84, format = reach(Aim.FAR) })
       silent:slider({ id = "silent.hitChance", label = "Hit chance", desc = "How often the shots go to the target. Less looks more natural.", min = 1, max = 100, step = 1, suffix = "%" })
       silent:slider({ id = "silent.predict", label = "Lead moving targets", desc = "Aims this far ahead of where they run.", min = 0, max = 500, step = 5, suffix = " ms" })
+      silent:toggle({ id = "silent.backtrack", label = "Backtrack", desc = "Aims where they were a moment ago instead of ahead of them. Only lands where the server accepts a hit claimed on an old spot; replaces Lead while on.", bindable = false, children = function(sub)
+        sub:slider({ id = "silent.backtrackMs", label = "How far back", desc = "Milliseconds. Start low: past the server's slack it misses.", min = 20, max = 400, step = 10, suffix = " ms" })
+      end })
       silent:toggle({ id = "silent.teamCheck", label = "Skip teammates", bindable = false })
       silent:toggle({ id = "silent.wallCheck", label = "Skip players behind walls", bindable = false })
       silent:toggle({ id = "silent.ignoreFriends", label = "Skip friends", bindable = false })
@@ -13385,6 +13500,7 @@ B.pages[#B.pages + 1] = function()
       silent:toggle({ id = "silent.useModule", label = "Game's own aim", desc = "Da Hood and games built like it: the gun module is asked where it points, and answers with the target. Works without hooks.", bindable = false })
       silent:toggle({ id = "silent.useRays", label = "Bullet rays", desc = "Raycast and FindPartOnRay: most guns. Switch off what a game does not use if shots look wrong. Needs hookmetamethod.", bindable = false })
       silent:toggle({ id = "silent.wallbang", label = "Wallbang", desc = "Bullet rays: a shot turned toward the target can touch nothing but the target, so walls do not stop it. Only works where the game trusts what your client says it hit. Turn off 'Skip players behind walls', and use 'While held'.", bindable = false })
+      silent:toggle({ id = "silent.magic", label = "Magic bullet", desc = "With Wallbang: the ray starts 2.5 studs behind the aim point and is short, so a far shot counts as a near one and still lands. Try it when Wallbang alone misses at range.", bindable = false })
       silent:toggle({ id = "silent.everyRay", label = "Redirect every ray", desc = "Not only the ones that run the way you aim. Try it if shots still miss; it can also bend rays the game uses for other things.", bindable = false })
       silent:button({ label = "What it caught", tip = "Shows which ways of shooting the game used while you had a target, and how many it turned.", text = "Show", bindable = false,
         run = function() B.Window.toast({ title = "Silent aim", text = B.Silent.report(), icon = "crosshair", time = 8 }) end })
@@ -13510,6 +13626,7 @@ B.pages[#B.pages + 1] = function()
       sub:slider({ id = "move.jumpValue", label = "Power", tip = "How high you jump.", min = 50, max = 2000, step = 5, curve = 2.5 })
     end })
     ground:toggle({ id = "move.infJump", label = "Infinite jump", desc = "Jump again in mid-air." })
+    ground:toggle({ id = "move.noclip", label = "Noclip", desc = "Walk through walls and other solid things. Off by default; if it is on, switch it off here." })
     ground:toggle({ id = "move.antiTrip", label = "Anti trip", desc = "You never fall over or ragdoll." })
     ground:toggle({ id = "move.noCollide", label = "No player collisions", desc = "Nobody can push or fling you." })
     ground:toggle({ id = "move.gravity", label = "Gravity", tip = "Changes how fast you fall.", children = function(sub)
@@ -13858,11 +13975,14 @@ function Silent.define()
   Config.define("silent.part", "head")
   Config.define("silent.hitChance", 100)
   Config.define("silent.predict", 0)
+  Config.define("silent.backtrack", false)
+  Config.define("silent.backtrackMs", 120)
   Config.define("silent.teamCheck", true)
   Config.define("silent.wallCheck", false)
   Config.define("silent.ignoreFriends", true)
   Config.define("silent.useRays", true)
   Config.define("silent.wallbang", false)
+  Config.define("silent.magic", false)
   Config.define("silent.useCamera", true)
   Config.define("silent.useMouse", true)
   Config.define("silent.useModule", true)
@@ -13893,6 +14013,7 @@ end
 
 -- Wallbang: a ray that was turned toward the target is let touch ONLY the target's body, so the wall between does not stop it. (Kept per
 -- target: the params are made once, not for every one of the thousands of rays a game casts.) It counts in the report as "wallbang".
+local MAGIC_BEHIND = 2.5      -- studs behind the aim point that a magic bullet's ray starts
 local wallFor, wallParams
 local function wallbangParams()
   local entry = Silent.target
@@ -13923,7 +14044,15 @@ local function installRays()
             if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" then
               local fixed = redirect(origin, direction, "Raycast")
               if fixed then
-                if O.wallbang then params = wallbangParams() or params end
+                if O.wallbang then
+                  params = wallbangParams() or params
+                  if O.magic and aimPos then
+                    -- magic bullet: the ray starts 2.5 studs behind the aim point and is short, so a shot from far is a shot from near
+                    -- (the game's range holds), and what stands behind the target's cover is inside it, which a ray does not hit
+                    local unit = fixed.Unit
+                    origin, fixed = aimPos - unit * MAGIC_BEHIND, unit * (MAGIC_BEHIND + 3.5)
+                  end
+                end
                 return oldNamecall(self, origin, fixed, params)
               end
             end
@@ -13937,7 +14066,9 @@ local function installRays()
                 local only = wallbangParams()
                 if only then
                   -- (called as a plain function, not a method call: it does not come back through this hook)
-                  local ok, hit, position, normal, material = pcall(workspace.FindPartOnRayWithWhitelist, workspace, Ray.new(ray.Origin, fixed), { Silent.target.character }, true)
+                  local from, along = ray.Origin, fixed
+                  if O.magic and aimPos then local unit = fixed.Unit; from, along = aimPos - unit * MAGIC_BEHIND, unit * (MAGIC_BEHIND + 3.5) end
+                  local ok, hit, position, normal, material = pcall(workspace.FindPartOnRayWithWhitelist, workspace, Ray.new(from, along), { Silent.target.character }, true)
                   if ok then return hit, position, normal, material end
                 end
               end
@@ -14061,9 +14192,52 @@ local function partOf(entry)
   return entry.head or entry.root
 end
 
+-- backtrack: where each player's root was over the last second, so a shot can be claimed where they were a moment ago
+local trail = setmetatable({}, { __mode = "k" })
+local TRAIL_KEEP = 1.0
+local function record(entry, now)
+  local root = entry.root
+  if not (entry.alive and root and root.Parent) then trail[entry] = nil; return end
+  local list = trail[entry]
+  if not list then list = { head = 1 }; trail[entry] = list end
+  list[#list + 1] = { now, root.Position }
+  while list[list.head] and now - list[list.head][1] > TRAIL_KEEP do list[list.head] = false; list.head = list.head + 1 end
+  if list.head > 64 then            -- compact now and then
+    local fresh = { head = 1 }
+    for i = list.head, #list do if list[i] then fresh[#fresh + 1] = list[i] end end
+    trail[entry] = fresh
+  end
+end
+-- the root's position `ago` seconds back (nil: no record that old yet)
+local function rootThen(entry, now, ago)
+  local list = trail[entry]
+  if not list then return nil end
+  local want = now - ago
+  local prev
+  for i = #list, list.head, -1 do
+    local sample = list[i]
+    if sample then
+      if sample[1] <= want then
+        if prev then   -- between this sample and the newer one
+          local span = prev[1] - sample[1]
+          local f = span > 0 and (want - sample[1]) / span or 0
+          return sample[2]:Lerp(prev[2], f)
+        end
+        return sample[2]
+      end
+      prev = sample
+    end
+  end
+  return nil
+end
+
 local function step()
   cam = workspace.CurrentCamera
   if not cam then aimPos, aimPart, Silent.target = nil, nil, nil; return end
+  if O.backtrack then
+    local stamp = os.clock()
+    for _, entry in ipairs(Roster.view()) do record(entry, stamp) end
+  end
   camPos = cam.CFrame.Position
   local locked = UIS.MouseBehavior == Enum.MouseBehavior.LockCenter
   local origin = locked and cam.ViewportSize * 0.5 or UIS:GetMouseLocation()
@@ -14091,7 +14265,11 @@ local function step()
   if not on or B.Window.anyOpen() or not hitNow then aimPos, aimPart, Silent.target = nil, nil, nil; return end
 
   local best, bestPart, bestD
-  for _, entry in ipairs(Roster.view()) do
+  local pinned = B.Strafe and B.Strafe.active and B.Strafe.target
+  if pinned and Config.get("strafe.lockAim") and pinned.alive and pinned.root and pinned.root.Parent and not Roster.isFriend(pinned) then
+    best, bestPart = pinned, partOf(pinned)    -- (while Strafe goes round them: whatever the circle and the walls say)
+  end
+  for _, entry in ipairs(best and {} or Roster.view()) do
     local root = entry.root
     if entry.alive and root and root.Parent and not Roster.isHidden(entry) and not (O.teamCheck and not Roster.isEnemy(entry)) and not (O.skipDowned and Roster.isDowned(entry))
       and not (O.ignoreFriends and Roster.isFriend(entry)) and (O.range >= B.Aim.FAR or (root.Position - camPos).Magnitude <= O.range) then
@@ -14109,7 +14287,11 @@ local function step()
   end
   if not best then aimPos, aimPart, Silent.target = nil, nil, nil; return end
   local point = bestPart.Position
-  if O.predict > 0 and best.root then point = point + best.root.AssemblyLinearVelocity * (O.predict / 1000) end
+  if O.backtrack and O.backtrackMs > 0 and best.root then
+    -- the same spot on their body, where their root was backtrackMs ago (their lead is dropped: this aims behind them, not ahead)
+    local old = rootThen(best, os.clock(), O.backtrackMs / 1000)
+    if old then point = old + (bestPart.Position - best.root.Position) end
+  elseif O.predict > 0 and best.root then point = point + best.root.AssemblyLinearVelocity * (O.predict / 1000) end
   aimPos, aimPart, Silent.target = point, bestPart, best
 end
 
@@ -14150,9 +14332,9 @@ function Silent.start()
   rayParams.FilterType = Enum.RaycastFilterType.Exclude
   rayParams.IgnoreWater = true
   O = Config.mirror({ enabled = "silent.enabled", mode = "silent.mode", key = "silent.key", fov = "silent.fov", showFov = "silent.showFov", range = "silent.range",
-    part = "silent.part", hitChance = "silent.hitChance", predict = "silent.predict", teamCheck = "silent.teamCheck", wallCheck = "silent.wallCheck",
+    part = "silent.part", hitChance = "silent.hitChance", predict = "silent.predict", backtrack = "silent.backtrack", backtrackMs = "silent.backtrackMs", teamCheck = "silent.teamCheck", wallCheck = "silent.wallCheck",
     ignoreFriends = "silent.ignoreFriends", useRays = "silent.useRays", useCamera = "silent.useCamera", useMouse = "silent.useMouse",
-    useModule = "silent.useModule", skipDowned = "silent.skipDowned", everyRay = "silent.everyRay", wallbang = "silent.wallbang" })
+    useModule = "silent.useModule", skipDowned = "silent.skipDowned", everyRay = "silent.everyRay", wallbang = "silent.wallbang", magic = "silent.magic" })
   Roster.start()
   pcall(function() mouseObj = B.LP:GetMouse() end)
   gui = B.screen(8499)
