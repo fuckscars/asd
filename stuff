@@ -9790,6 +9790,8 @@ function World.define()
   Config.define("world.fovValue", 90)
   Config.define("world.zoom", false)
   Config.define("world.zoomValue", 400)
+  Config.define("world.third", false)
+  Config.define("world.thirdValue", 12)
   Config.define("world.crosshair", false)
   Config.define("world.crossLength", 7)
   Config.define("world.crossGap", 4)
@@ -9819,7 +9821,7 @@ function World.start()
   World.started = true
   World.define()
   O = Config.mirror({ fullbright = "world.fullbright", noFog = "world.noFog", time = "world.time", timeValue = "world.timeValue", fov = "world.fov",
-    fovValue = "world.fovValue", zoom = "world.zoom", zoomValue = "world.zoomValue", crosshair = "world.crosshair", crossLength = "world.crossLength",
+    fovValue = "world.fovValue", zoom = "world.zoom", zoomValue = "world.zoomValue", third = "world.third", thirdValue = "world.thirdValue", crosshair = "world.crosshair", crossLength = "world.crossLength",
     crossGap = "world.crossGap", crossThickness = "world.crossThickness", crossColor = "world.crossColor", crossDot = "world.crossDot",
     crossOutline = "world.crossOutline", crossOpacity = "world.crossOpacity", crossRotation = "world.crossRotation", crossT = "world.crossT",
     brightValue = "world.brightValue", antiAfk = "world.antiAfk", fpsCap = "world.fpsCap",
@@ -9880,6 +9882,52 @@ function World.start()
   Config.on("world.zoom", zoom)
   Config.on("world.zoomValue", zoom)
   zoom()
+
+  -- Third person, for games that lock you in first person: the camera mode and the zoom limits are put back to the normal ones, and your
+  -- own body is drawn again (a first person game hides it). A game that keeps its own camera (a script that moves it every frame) wins.
+  local third = { saved = nil, char = nil, parts = {}, partsAt = 0 }
+  local function thirdStep()
+    local LP = B.LP
+    local want = O.thirdValue
+    if LP.CameraMode ~= Enum.CameraMode.Classic then LP.CameraMode = Enum.CameraMode.Classic end
+    if LP.CameraMaxZoomDistance < want then LP.CameraMaxZoomDistance = want end
+    if LP.CameraMinZoomDistance ~= want then LP.CameraMinZoomDistance = want end
+    local character = LP.Character
+    if not character then return end
+    local now = os.clock()
+    if third.char ~= character or now - third.partsAt > 1 then
+      table.clear(third.parts)
+      for _, object in ipairs(character:GetDescendants()) do
+        if object:IsA("BasePart") and object.Name ~= "HumanoidRootPart" then third.parts[#third.parts + 1] = object end
+      end
+      third.char, third.partsAt = character, now
+    end
+    for _, part in ipairs(third.parts) do
+      if part.LocalTransparencyModifier ~= 0 then part.LocalTransparencyModifier = 0 end
+    end
+  end
+  local function setThird(on)
+    -- (only where the whole of Universal runs: a game with a script of its own, Da Hood, keeps its own camera, and a saved "on" from another game stays off)
+    if on and B.Registry and not B.Registry.universal() then return end
+    local LP = B.LP
+    if on and not third.saved then
+      third.saved = { mode = LP.CameraMode, min = LP.CameraMinZoomDistance, max = LP.CameraMaxZoomDistance }
+      S.RunService:BindToRenderStep("BasedThird", Enum.RenderPriority.Camera.Value + 4, function()
+        local ok, err = pcall(thirdStep)
+        if not ok then B.fault("world.third", err); Config.set("world.third", false) end
+      end)
+    elseif not on and third.saved then
+      pcall(function() S.RunService:UnbindFromRenderStep("BasedThird") end)
+      local saved = third.saved
+      third.saved = nil
+      pcall(function()
+        LP.CameraMinZoomDistance = saved.min
+        if not O.zoom then LP.CameraMaxZoomDistance = saved.max end
+        LP.CameraMode = saved.mode
+      end)
+    end
+  end
+  Config.on("world.third", setThird, true)
 
   Config.on("world.crosshair", refreshCrosshair)
   for _, id in ipairs(World.CROSS) do
@@ -9945,6 +9993,7 @@ function World.start()
     if O.plain then O.plain = false; pcall(setPlain, false) end
     if baseFov and workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView = baseFov end
     if baseZoom then B.LP.CameraMaxZoomDistance = baseZoom end
+    pcall(setThird, false)
   end)
 end
 end
@@ -13142,6 +13191,12 @@ B.pages[#B.pages + 1] = function()
     cam:toggle({ id = "world.fov", label = "Field of view", tip = "Changes how wide you can see.", children = function(sub)
       sub:slider({ id = "world.fovValue", label = "Degrees", desc = "Low is a scope, 120 is the widest the engine draws.", min = 5, max = 120, step = 1, suffix = "°" })
     end })
+    -- (not in a game that has a script of its own, Da Hood among them: this tab is shared with it, the toggle is not)
+    if not B.Registry or B.Registry.universal() then
+      cam:toggle({ id = "world.third", label = "Third person", tip = "For games locked in first person: the camera goes behind you and your body is drawn. A game with its own camera script can override it.", children = function(sub)
+        sub:slider({ id = "world.thirdValue", label = "Distance", tip = "How far behind you the camera sits.", min = 3, max = 60, step = 1, suffix = " st" })
+      end })
+    end
     cam:toggle({ id = "world.zoom", label = "Zoom out further", tip = "Lets your camera go further back.", children = function(sub)
       sub:slider({ id = "world.zoomValue", label = "Max distance", tip = "How far back it can go.", min = 20, max = 20000, step = 10, curve = 3, valueWidth = 84, format = function(v) return util.comma(v) .. " st" end })
     end })
@@ -13292,7 +13347,8 @@ function AntiAim.define()
   Config.define("antiaim.enabled", false)
   Config.define("antiaim.yaw", "off")
   Config.define("antiaim.pitch", "off")
-  Config.define("antiaim.pitchAmount", 80)
+  Config.define("antiaim.pitchCustom", false)
+  Config.define("antiaim.pitchAngle", 45)
   Config.define("antiaim.flipPitch", false)
   Config.define("antiaim.jitterBase", "forward")
   Config.define("antiaim.jitterRange", 90)
@@ -13302,7 +13358,7 @@ function AntiAim.start()
   if AntiAim.started then return end
   AntiAim.started = true
   AntiAim.define()
-  local O = Config.mirror({ enabled = "antiaim.enabled", yaw = "antiaim.yaw", pitch = "antiaim.pitch", pitchAmount = "antiaim.pitchAmount",
+  local O = Config.mirror({ enabled = "antiaim.enabled", yaw = "antiaim.yaw", pitch = "antiaim.pitch", pitchCustom = "antiaim.pitchCustom", pitchAngle = "antiaim.pitchAngle",
     flipPitch = "antiaim.flipPitch", jitterBase = "antiaim.jitterBase", jitterRange = "antiaim.jitterRange", jitterSpeed = "antiaim.jitterSpeed" })
   AntiAim.options = O
   local neck, neckOriginal, humanoidTurned
@@ -13360,7 +13416,11 @@ function AntiAim.start()
       if O.pitch == "off" then
         if neck.C0 ~= neckOriginal then neck.C0 = neckOriginal end
       else
-        local degrees = O.pitch == "zero" and 0 or (O.pitch == "up" and O.pitchAmount or -O.pitchAmount)
+        -- Up and Down are the furthest the head goes (89°); a custom angle takes their place when it is on
+        local degrees = 0
+        if O.pitch ~= "zero" then
+          degrees = O.pitchCustom and O.pitchAngle or (O.pitch == "up" and 89 or -89)
+        end
         if O.flipPitch then degrees = -degrees end
         local at = neckOriginal.Position
         neck.C0 = CFrame.new(at) * CFrame.Angles(math.rad(degrees), 0, 0) * (neckOriginal - at)
@@ -13431,7 +13491,9 @@ B.pages[#B.pages + 1] = function()
     anti:slider({ id = "antiaim.jitterSpeed", label = "Jitter speed", desc = "Flips a second.", min = 1, max = 30, step = 1, suffix = " /s" })
     anti:segmented({ id = "antiaim.pitch", label = "Pitch", tip = "Your head: tipped up, tipped down, or level (zero).",
       options = { { "off", "Off" }, { "up", "Up" }, { "down", "Down" }, { "zero", "Zero" } }, width = 270 })
-    anti:slider({ id = "antiaim.pitchAmount", label = "Pitch amount", desc = "For Up and Down.", min = 5, max = 89, step = 1, suffix = "°" })
+    anti:toggle({ id = "antiaim.pitchCustom", label = "Custom pitch angle", tip = "Your own angle in place of Up and Down. Up and Down go all the way (89°).", bindable = false, children = function(sub)
+      sub:slider({ id = "antiaim.pitchAngle", label = "Angle", tip = "Above 0 tips the head up, below 0 down. Used while Pitch is Up or Down.", min = -89, max = 89, step = 1, suffix = "°" })
+    end })
     anti:toggle({ id = "antiaim.flipPitch", label = "Flip pitch", tip = "If Up looks down in this game, turn this on.", bindable = false })
 
     local checks = page:section({ title = "Checks", icon = "shield-check", column = 1, weight = 4 })
@@ -27708,6 +27770,73 @@ local function start(hub)
   local downAt, pace = {}, {}                   -- per body: when it was seen knocked, and how fast it was going then
   local fall = { character = nil, path = {}, at = nil, velocity = nil, time = 0 }   -- the knocked body being worked on: where its middle has been, and how it is moving
   local home, angle, alive, lastTarget, lastGun = nil, 0, true, nil, nil
+
+  -- ---------------------------------------------------------------- safe spots (asked for 2026-12-20, "idea 9")
+  -- home is strictly where the body stood when the engine took it, so it can be given back exactly there: that stays
+  -- untouched. This is a SEPARATE anchor, used only for where the body hides (the Sky wait-in's base, the Void spam spot):
+  -- a short list of remembered points, picked from instead of always home, so a resolver that has learned one fixed
+  -- hangout does not keep finding it. Off by default (anchor() is then just home, the old behaviour exactly).
+  local safeSpots, safeUsed = {}, {}        -- safeSpots: a ring of up to SAFE_MAX positions; safeUsed: last time each was picked
+  local SAFE_MAX = 8
+  -- Remembered positions are stored as plain XYZ numbers in the active config profile. Vector3
+  -- values themselves are not JSON values, so convert at the file boundary and rebuild on load.
+  local savedSpots = Config.define("dahood.safeSpotPositions", {})
+  if type(savedSpots) == "table" then
+    for _, point in ipairs(savedSpots) do
+      if type(point) == "table" then
+        local x, y, z = tonumber(point.x), tonumber(point.y), tonumber(point.z)
+        if x and y and z and x == x and y == y and z == z then
+          safeSpots[#safeSpots + 1] = Vector3.new(x, y, z)
+          if #safeSpots >= SAFE_MAX then break end
+        end
+      end
+    end
+  end
+  local function persistSafeSpots()
+    local encoded = {}
+    for _, point in ipairs(safeSpots) do
+      encoded[#encoded + 1] = { x = point.X, y = point.Y, z = point.Z }
+    end
+    Config.set("dahood.safeSpotPositions", encoded)
+    Config.flush()
+  end
+  local safeAt, safeNow = nil, 0            -- the spot in use, and when it was chosen
+  function DH.rememberSpot()
+    local root = B.root()
+    if not root then return false, "no body to remember a spot from" end
+    table.insert(safeSpots, root.Position)
+    if #safeSpots > SAFE_MAX then table.remove(safeSpots, 1) end
+    persistSafeSpots()
+    return true
+  end
+  function DH.forgetSpots()
+    table.clear(safeSpots); table.clear(safeUsed); safeAt = nil
+    persistSafeSpots()
+  end
+  function DH.safeSpotCount() return #safeSpots end
+  -- Which point hiding uses right now: home, unless Rotate safe spots is on and at least one has been remembered. Every
+  -- Switch every seconds it may change, to whichever remembered point (home included) is nearest where the body actually
+  -- is and was not the one just used (so two cycles running do not sit at the same spot back to back); with only one to
+  -- pick from, it stays there.
+  local function anchor()
+    local homePos = home and home.Position
+    if not (O.safeSpots and #safeSpots > 0 and homePos) then return homePos end
+    local now = os.clock()
+    if safeAt and now - safeNow < math.max(O.safeSpotEvery or 45, 1) then return safeAt end
+    local root = B.root()
+    local at = root and root.Position or homePos
+    local pool = { homePos }
+    for _, spot in ipairs(safeSpots) do pool[#pool + 1] = spot end
+    local best, bestD
+    for _, spot in ipairs(pool) do
+      if spot ~= safeAt or #pool == 1 then
+        local d = (spot - at).Magnitude
+        if not bestD or d < bestD then best, bestD = spot, d end
+      end
+    end
+    safeAt, safeNow = best or homePos, now
+    return safeAt
+  end
   local folder, focus, strict, loose, roam
   local watching                                -- the player whose view is being watched (Player tab)
   local statusLabel, feedFrame, tint
@@ -27742,7 +27871,7 @@ local function start(hub)
     voidRoam = true, back = false, cross = true, pounce = true, padTrap = true,
     -- the targeting of 2026-10-15: who goes first and how, salvos, strafes
     priority = "smart", stick = true, threatWeight = 1, spreadWeight = 1.5, salvo = true, salvoWait = SALVO_WAIT, pipeline = true,
-    leadBase = LEAD_BASE, leadMult = 2, strafeHeight = 14, strafeSpeed = 1.2, strafeRandom = 0.35, strafeWave = 8,
+    leadBase = LEAD_BASE, leadMult = 2, strafeHeight = 14, strafeSpeed = 1.2, strafeRandom = 0.35, strafeWave = 8, safeSpots = false, safeSpotEvery = 45,
     cycle = false, cycleEvery = 3, cycleKinds = { "swarm", "orbit", "above" }, facing = "random", yawSpeed = 3, yawOffset = 0,
     hudTargets = true, desync = false, unsync = false, preset = "crowd", smartReload = true, walls = true, noclip = true, bunker = true, flakOpen = true, exposeMax = 0,
     markBy = "either", markRadius = 90, camGlide = 0, camStill = 0, shopSafe = 0,
@@ -27808,9 +27937,29 @@ local function start(hub)
   -- measured within minutes of each other, 0.05 to 0.13 s against 0.09 to 0.18. The wait learned
   -- from long hops, kept inside what short ones were seen to take, and a little over.
   local function lagNear() return math.clamp(lag() - 0.02, 0.13, 0.2) + NEAR_SPARE end
+  -- Asked for 2026-12-20: "smarter lag compensation... rolling median of ping and ignore spikes, so one lag spike
+  -- doesn't ruin the lead calculation." Raw GetNetworkPing() can jump for one read (a GC pause, a hitch) and every
+  -- line that reads ping() (lead, air lead, the shopping waits, the retry gap) felt that single bad read at once.
+  -- Kept here instead: the last PING_WINDOW seconds of raw reads (sampled at most one every 0.05 s, so this costs
+  -- nothing extra), and the MEDIAN of them is returned. A median throws out a one-off spike outright (it is not
+  -- near the middle of the list), where an average would still be pulled by it.
+  local PING_WINDOW = 1.5
+  local pingBuf, pingAt = {}, 0
   local function ping()
     local ok, value = pcall(function() return LP:GetNetworkPing() end)
-    return ok and type(value) == "number" and value or 0.05
+    local raw = ok and type(value) == "number" and value or nil
+    local now = os.clock()
+    if raw and now - pingAt >= 0.05 then
+      pingAt = now
+      pingBuf[#pingBuf + 1] = { now, raw }
+      while pingBuf[1] and now - pingBuf[1][1] > PING_WINDOW do table.remove(pingBuf, 1) end
+    end
+    if #pingBuf == 0 then return raw or 0.05 end
+    local sorted = {}
+    for _, sample in ipairs(pingBuf) do sorted[#sorted + 1] = sample[2] end
+    table.sort(sorted)
+    local n = #sorted
+    return n % 2 == 1 and sorted[(n + 1) // 2] or (sorted[n // 2] + sorted[n // 2 + 1]) / 2
   end
   local function serverNow()
     local ok, value = pcall(function() return workspace:GetServerTimeNow() end)
@@ -28570,7 +28719,7 @@ local function start(hub)
     return #workspace:GetPartBoundsInBox(CFrame.new(centre), Vector3.new(across * 2, (size + DH.NR.SKY_OPEN) * 2, across * 2), side.overlap) == 0
   end
   function side.skyBase()
-    local at = home and home.Position
+    local at = home and anchor()
     if not at then return nil end
     local sky = side.sky
     local size = side.skySize()
@@ -30949,6 +31098,7 @@ local function start(hub)
     -- one that comes to it was out, and long before a held shot behind one that hit it was due)
     if (stay.tries or 0) >= ((stay.press or stay.lure) and side.PRESS.TRIES or TRIES) then
       side.farDebug(stay, gun, "gave up: " .. tostring(stay.tries) .. " tries and the server took none", origins, hits, now)
+      if DH.autoTune then DH.autoTune.onGiveUp() end
       stay.failed = true; return
     end
     if not stay.tried then
@@ -31054,6 +31204,7 @@ local function start(hub)
       if sent >= first - 1e-6 then tries += 1 end
     end
     local shots = math.min(tries * stay.shots, 1 + stay.queue, stay.before)
+    if DH.autoTune then DH.autoTune.landed(first <= stay.sends[1] + 1e-6) end
     -- How long the server needed to have the body here. Only a try made as soon as the last timing
     -- allowed says anything about that: one made after waiting for something else (a shield, a gun
     -- cooling down) would have been taken whatever the server needed.
@@ -33741,7 +33892,7 @@ local function start(hub)
     end
     DH.steady(humanoid)
     if O.spam and home and (now - hideSince) % (O.spamAt + O.spamVoid) < O.spamAt then
-      pin("spot", home.Position)
+      pin("spot", anchor())
       setStatus("void spam")
     else
       pin("void")
@@ -34755,6 +34906,7 @@ local function start(hub)
     strict = strict, gui = gui, GUN = GUN, home = function() return home end, camera = camera, clearLine = clearLine, paintTint = paintTint,
     engaged = engaged }
   DH.tuneStart()
+  DH.autoTune.start()
   local _ = hub
 end
 
@@ -34872,6 +35024,80 @@ function DH.tuneSliders(section, group)
         default = entry.default })
     end
   end
+end
+
+-- ---------------------------------------------------------------- auto-tune (asked for 2026-12-20)
+-- Nudges Tries and Retry gap (two of the sliders above) toward whatever is landing shots fastest, from your own hit data this
+-- session, instead of only the hand-measured defaults. Off by default; Reset tries/retry gap puts the two back.
+-- landed(firstTry): a shot was taken by the server, and whether it was the stay's first try or a later one.
+-- onGiveUp(): a place was abandoned (Tries used up there, the server took nothing).
+-- Every AUTOTUNE_EVERY s, with AUTOTUNE_MIN shots counted since the last look: if a good share of places are given up on, Tries
+-- goes up one step (more patience before it moves on); if almost nothing is, Tries comes back down (less time wasted per place).
+-- If shots are often landing on a later try rather than the first, Retry gap comes down one step (the next try comes sooner);
+-- this is the one-way, safe direction, since a shorter gap costs nothing but a few extra calls. Each move is one slider step, so
+-- it cannot run off to an extreme in one go, and it says in the feed what it moved and why.
+local AUTOTUNE_EVERY, AUTOTUNE_MIN = 6, 6
+DH.autoTune = { firstCount = 0, lateCount = 0, giveUpCount = 0, lastAt = 0, lastNote = nil, started = false }
+function DH.autoTune.landed(firstTry)
+  if firstTry then DH.autoTune.firstCount += 1 else DH.autoTune.lateCount += 1 end
+end
+function DH.autoTune.onGiveUp() DH.autoTune.giveUpCount += 1 end
+local function tuneEntry(key)
+  for _, entry in ipairs(DH.TUNE) do
+    if entry[1] == "core" and entry[2] == key then return entry end
+  end
+end
+function DH.autoTune.step(now)
+  local first, late, gave = DH.autoTune.firstCount, DH.autoTune.lateCount, DH.autoTune.giveUpCount
+  local total, sample = first + late, first + late + gave
+  if now - DH.autoTune.lastAt < AUTOTUNE_EVERY or sample < AUTOTUNE_MIN then return end
+  DH.autoTune.lastAt = now
+  DH.autoTune.firstCount, DH.autoTune.lateCount, DH.autoTune.giveUpCount = 0, 0, 0
+  local giveUpRate = gave / sample
+  local lateRate = total > 0 and (late / total) or 0
+  local note
+  local tries = tuneEntry("TRIES")
+  if tries then
+    local cur = Config.get(tries.id)
+    if giveUpRate > 0.25 and cur < tries[6] then
+      Config.set(tries.id, math.min(tries[6], cur + tries[7]))
+      note = string.format("Tries up to %d (giving up on %d%% of places)", Config.get(tries.id), math.floor(giveUpRate * 100 + 0.5))
+    elseif giveUpRate < 0.05 and total > 0 and first / total >= 0.7 and cur > tries[5] then
+      Config.set(tries.id, math.max(tries[5], cur - tries[7]))
+      note = string.format("Tries down to %d (almost everything lands first try)", Config.get(tries.id))
+    end
+  end
+  if not note then
+    local retry = tuneEntry("RETRY")
+    if retry then
+      local cur = Config.get(retry.id)
+      if lateRate > 0.4 and cur > retry[5] then
+        Config.set(retry.id, math.max(retry[5], cur - retry[7]))
+        note = string.format("Retry gap down to %.3fs (shots often land late, not first try)", Config.get(retry.id))
+      end
+    end
+  end
+  DH.autoTune.lastNote = note or "no change this round"
+  if note and DH.api and DH.api.feed then DH.api.feed("AUTO-TUNE  " .. note) end
+end
+function DH.autoTune.start()
+  if DH.autoTune.started then return end
+  DH.autoTune.started = true
+  Config.define("dahood.autoTune", false)
+  Config.define("dahood.safeSpots", false)
+  Config.define("dahood.safeSpotEvery", 45)
+  local conn = S.RunService.Heartbeat:Connect(function()
+    if not (DH.on and Config.get("dahood.autoTune")) then return end
+    local ok, err = pcall(DH.autoTune.step, os.clock())
+    if not ok then B.fault("autotune", err) end
+  end)
+  B.own(function() conn:Disconnect() end)
+end
+function DH.autoTune.revert()
+  local tries, retry = tuneEntry("TRIES"), tuneEntry("RETRY")
+  if tries then Config.reset(tries.id) end
+  if retry then Config.reset(retry.id) end
+  DH.autoTune.firstCount, DH.autoTune.lateCount, DH.autoTune.giveUpCount, DH.autoTune.lastNote = 0, 0, 0, nil
 end
 
 -- One preset (2026-11-01 night, asked for by the user): the settings the ragebot ran with when it beat the Visions
@@ -35008,7 +35234,17 @@ local function unnamedTargets(box)
   -- does anyone from it who joins later. Enter the same id again to stop (the ones already on the list stay on it).
   -- A player is "in" a crew when the game's own crew value on them says so, or they are in the group of that id.
   local crews = {}
-  for _, id in ipairs(Config.define("dahood.crewWhite", {})) do if type(id) == "number" then crews[#crews + 1] = id end end
+  local savedCrews = Config.define("dahood.crewWhite", {})
+  local seenCrews = {}
+  if type(savedCrews) == "table" then
+    for _, id in ipairs(savedCrews) do
+      id = tonumber(id)
+      if id and id > 0 and id % 1 == 0 and not seenCrews[id] then
+        seenCrews[id] = true
+        crews[#crews + 1] = id
+      end
+    end
+  end
   local crewLabel
   local function showCrews()
     if not crewLabel then return end
@@ -35016,7 +35252,13 @@ local function unnamedTargets(box)
     for _, id in ipairs(crews) do parts[#parts + 1] = tostring(id) end
     crewLabel.set(#parts > 0 and ("crews: " .. table.concat(parts, ", ")) or "crews: --")
   end
-  local function saveCrews() Config.set("dahood.crewWhite", crews); showCrews() end
+  local function saveCrews()
+    -- Copy the array and flush immediately so a quick re-execute/teleport cannot leave
+    -- the debounced write pending. The IDs live in the active profile across executions.
+    Config.set("dahood.crewWhite", table.clone(crews))
+    Config.flush()
+    showCrews()
+  end
   -- (whitelists one player if they are in any listed crew; true when they got whitelisted just now)
   local function crewCheck(player, only)
     local entry = B.Roster and B.Roster.byPlayer[player]
@@ -35038,6 +35280,20 @@ local function unnamedTargets(box)
       end
       DH.onTargets:fire()
       B.Window.toast({ title = "Crew " .. id, text = added > 0 and (added .. " whitelisted") or "nobody in this server is in it right now (anyone from it who joins is whitelisted)", icon = "shield-check" })
+    end))
+  end
+  -- Re-apply saved crew IDs to people already in the server after a re-execute too.
+  -- PlayerAdded only covers people who arrive later; without this pass the IDs looked saved
+  -- but their current members were not spared until they rejoined.
+  if #crews > 0 then
+    task.spawn(B.safe("dahood.crewwhite.restore", function()
+      for _, player in ipairs(others()) do
+        if player.Parent then
+          player:WaitForChild("DataFolder", 6)
+          crewCheck(player)
+        end
+      end
+      DH.onTargets:fire()
     end))
   end
   local crewField = box:field("crew id, then enter", nil)
@@ -35432,6 +35688,11 @@ local function resolverPage(hub)
       DH.tuneReset()
       Window.toast({ title = "Resolver reset", text = "Back to the measured numbers.", icon = "radar", time = 2.5 })
     end })
+    core:toggle({ id = "dahood.autoTune", label = "Auto-tune", desc = "Nudges Tries and Retry gap toward whatever is landing shots fastest this session, from your own hit data. One slider step at a time; says in the feed what it moved.", default = false })
+    core:button({ id = "dahood.autoTuneRevert", label = "Revert auto-tune", desc = "Puts Tries and Retry gap back to the measured numbers.", text = "Revert", run = function()
+      DH.autoTune.revert()
+      Window.toast({ title = "Auto-tune reverted", text = "Tries and Retry gap back to the measured numbers.", icon = "radar", time = 2.5 })
+    end })
     DH.tuneSliders(core, "core")
     core:toggle({ id = "dahood.strikeSnap", label = "Strike on snap", desc = "For a target that freezes, then suddenly updates position: bypasses the extra hopper settling wait briefly after that snap. Experimental; the visible position may still differ from the server hitbox.", default = false, children = function(sub)
       sub:slider({ id = "dahood.strikeSnapMin", label = "Minimum freeze", desc = "How long the target must have stayed still before a snap qualifies.", min = 0.25, max = 5, step = 0.05, default = 0.75, suffix = " s" })
@@ -35454,6 +35715,17 @@ local function movementPage(hub)
     at:toggle({ id = "dahood.never", label = "Never twice", desc = "A swarm never goes back where it was: flak misses. Wider swarms.", default = false })
     at:toggle({ id = "dahood.noclip", label = "Noclip", desc = "Your body passes through walls while it works.", default = true })
     at:toggle({ id = "dahood.bunker", label = "Bunker", desc = "Stands inside a wall or floor: their shots hit the wall.", default = true })
+    at:toggle({ id = "dahood.safeSpots", label = "Rotate safe spots", desc = "Hides at whichever remembered spot is nearest, a different one every so often, instead of always the same place. Off: hides at home as before.", default = false, children = function(sub)
+      sub:slider({ id = "dahood.safeSpotEvery", label = "Switch every", desc = "How long before it may move to another remembered spot.", min = 10, max = 180, step = 5, default = 45, suffix = " s" })
+      sub:button({ id = "dahood.safeSpotAdd", label = "Remember this spot", desc = "Adds where your body is right now to the list (up to 8; the oldest drops off).", text = "Remember", run = function()
+        local ok, why = DH.rememberSpot()
+        Window.toast({ title = ok and "Spot remembered" or "Could not remember it", text = ok and (DH.safeSpotCount() .. " remembered now") or why, icon = "orbit", time = 2.5 })
+      end })
+      sub:button({ id = "dahood.safeSpotClear", label = "Forget them", desc = "Clears the remembered list. Just home is used until you remember more.", text = "Clear", run = function()
+        DH.forgetSpots()
+        Window.toast({ title = "Safe spots cleared", text = "Back to just home.", icon = "orbit", time = 2.5 })
+      end })
+    end })
     at:slider({ id = "dahood.exposeMax", label = "Expose max", desc = "Then on to a new place. 0 is no limit.", min = 0, max = 1, step = 0.01, default = 0, suffix = " s" })
     at:note({ icon = "info", text = "Frenzy off: the knocking shot comes from straight above." })
     at:slider({ id = "dahood.radius", label = "Radius", desc = "For every place but Above. Kept inside your guns' reach.", min = 3, max = HOVER_MAX, step = 0.5, default = 6, suffix = " st" })
