@@ -2145,6 +2145,9 @@ local PREFS = fs.path("prefs.json")
 -- Whatever is waiting goes out at once on unload and on a teleport, not 0.6 s later or never.
 local dirty, dirtyBinds = {}, {}
 local pending = false
+-- (game isolation, see Config.isolate: where a setting is kept in the profile file, and whether this game ignores it)
+local function slotOf(id) local f = Config.slotOf; return f and f(id) or id end
+local function isolatedId(id) local f = Config.isolated; return f ~= nil and not isApp(id) and f(id) == true end
 local function isDefault(id)
   local a, b = values[id], defaults[id]
   if type(a) ~= "table" or type(b) ~= "table" then return a == b end
@@ -2170,9 +2173,13 @@ local function flush()
   local profile = (type(disk) == "table" and type(disk.values) == "table") and disk.values or stored.profile
   local profileTouched = false
   for id in pairs(dirty) do
-    local bucket = isApp(id) and app or profile
-    if values[id] == nil or isDefault(id) then bucket[id] = nil else bucket[id] = encode(values[id]) end
-    if isApp(id) then appTouched = true else profileTouched = true end
+    -- (a setting this game keeps out is never written: what Universal saved for it stays as it was)
+    if not isolatedId(id) then
+      local bucket = isApp(id) and app or profile
+      local key = isApp(id) and id or slotOf(id)
+      if values[id] == nil or isDefault(id) then bucket[key] = nil else bucket[key] = encode(values[id]) end
+      if isApp(id) then appTouched = true else profileTouched = true end
+    end
   end
   for id in pairs(dirtyBinds) do
     local bind = binds[id]
@@ -2206,7 +2213,13 @@ function Config.define(id, default)
   if ships ~= nil and sameType(ships, default) then default = ships end
   defaults[id] = default
   local bucket = isApp(id) and stored.app or stored.profile
-  local saved = decode(bucket[id])
+  local key = isApp(id) and id or slotOf(id)
+  local saved = decode(bucket[key])
+  -- (a game's own copy of a setting that has none yet starts from what was saved before there was one: this game's
+  -- settings from before are not lost, and the copy is written the moment it is made)
+  local moved = false
+  if saved == nil and key ~= id then saved = decode(bucket[id]); moved = saved ~= nil end
+  if isolatedId(id) then saved, moved = nil, false end
   if saved ~= nil and sameType(saved, default) then
     values[id] = saved
   else
@@ -2217,6 +2230,7 @@ function Config.define(id, default)
       values[id] = default
     end
   end
+  if moved then dirty[id] = true; save() end
   local savedBind = storedBinds[id]
   if savedBind and savedBind.key and not binds[id] then
     binds[id] = { key = savedBind.key, mode = savedBind.mode or "toggle" }
@@ -2313,8 +2327,8 @@ function Config.load(name)
   stored.profile = readProfile(name)
   for id, default in pairs(defaults) do
     if not isApp(id) then
-      local saved = decode(stored.profile[id])
-      if saved == nil or not sameType(saved, default) then saved = util.copy(default) end
+      local saved = decode(stored.profile[slotOf(id)])
+      if isolatedId(id) or saved == nil or not sameType(saved, default) then saved = util.copy(default) end
       Config.set(id, saved, true)
     end
   end
@@ -2444,7 +2458,7 @@ Config.keyName = keyName
 local function reindex()
   table.clear(byKey)
   for id, bind in pairs(binds) do
-    if bind.key then
+    if bind.key and not isolatedId(id) then
       local list = byKey[bind.key]
       if not list then list = {}; byKey[bind.key] = list end
       list[#list + 1] = id
@@ -2452,6 +2466,29 @@ local function reindex()
   end
 end
 Config.reindex = reindex
+-- One game keeps part of Universal out (see Registry.isolate). `isolated(id)`: this game does not use that setting, so it
+-- reads its default here, its key does nothing, and nothing is written for it. `slot(id)`: where a setting that this game
+-- does use is kept in the profile file, so that this game has a copy of its own and Universal's stays as it was.
+function Config.isolate(isolated, slot)
+  Config.isolated, Config.slotOf = isolated, slot
+  for id, default in pairs(defaults) do
+    if not isApp(id) then
+      local value
+      if isolatedId(id) then
+        value = util.copy(default)
+      elseif slotOf(id) ~= id then
+        local saved = decode(stored.profile[slotOf(id)])
+        if saved == nil then
+          saved = decode(stored.profile[id])
+          if saved ~= nil and sameType(saved, default) then dirty[id] = true; save() end
+        end
+        value = (saved ~= nil and sameType(saved, default)) and saved or util.copy(default)
+      end
+      if value ~= nil then Config.set(id, value, true) end
+    end
+  end
+  reindex()
+end
 Config.bindsChanged = B.Signal.new()
 function Config.bind(id, key, mode)
   if not key then binds[id] = nil else binds[id] = { key = key, mode = mode or (binds[id] and binds[id].mode) or "toggle" } end
@@ -6128,6 +6165,32 @@ function Registry.keeps(name)
   local spec = Registry.active
   if not spec or spec.universal == nil or spec.universal == true then return true end
   return type(spec.universal) == "table" and table.find(spec.universal, name) ~= nil
+end
+
+-- Which Universal tab owns a setting, by the start of its id; and the ones that are Visuals' (ESP and the rest of that tab)
+local OWNED = { aim = "combat", silent = "combat", strafe = "combat", antiaim = "combat", move = "movement", fly = "movement",
+  players = "players", server = "world" }
+local VISUALS = { esp = true, world = true, self = true, sky = true, fx = true }
+local KEEP = { ["fly.idles"] = true }      -- (the Da Hood stand hovers in the pose picked there)
+-- A game that keeps only some of Universal's tabs gets only those tabs' settings. The others read their defaults, their
+-- keys do nothing, and the hub never writes them, so NPCs, Fly, Noclip, aim and their keys cannot reach into the game
+-- (they used to: the saved value and the key outlived the tab that was never built). And a game that keeps Visuals
+-- (ESP) gets a copy of those settings of its own, unless Settings > "Own visuals per game" is off.
+function Registry.isolate()
+  local spec = Registry.active
+  if not spec or spec.universal == nil or spec.universal == true then return end
+  local function head(id) return string.match(id, "^([%w_]+)%.") end
+  local function dropped(id)
+    if KEEP[id] then return false end
+    local page = OWNED[head(id) or ""]
+    return page ~= nil and not Registry.keeps(page)
+  end
+  local own = Config.profileMode == "global" and Config.get("app.gameVisuals") ~= false and Registry.keeps("visuals")
+  local function slot(id)
+    if own and VISUALS[head(id) or ""] then return spec.id .. ":" .. id end
+    return id
+  end
+  Config.isolate(dropped, slot)
 end
 
 function Registry.resolve()
@@ -20067,6 +20130,7 @@ B.pages[#B.pages + 1] = function()
     local look = page:section({ title = "Appearance", icon = "palette", desc = "Changes apply live." })
     look:dropdown({ id = "app.gui", label = "Menu style", desc = "Ecstasy, the old dark menu, Novoline's dock, or vaderpaste.",
       options = { { "based", "Ecstasy" }, { "unnamed", "Unnamed" }, { "novoline", "Novoline" }, { "vaderpaste", "Vaderpaste" } } })
+    look:toggle({ id = "app.gameVisuals", label = "Own visuals per game", desc = "A game with its own tabs (Da Hood) keeps its ESP and Visuals settings apart from Universal's. Takes effect the next time the hub starts.", bindable = false })
     look:toggle({ id = "app.askLook", label = "Ask which menu at launch", desc = "Every time the hub runs, pick the menu first. Off: opens the last one used.", bindable = false })
     do
       local families = {}
@@ -20284,7 +20348,7 @@ end
 function Keys.on(key)
   local list = {}
   for id, bind in pairs(Config.binds) do
-    if bind.key == key then
+    if bind.key == key and not (Config.isolated and Config.isolated(id)) then
       local label, kind, page = featureOf(id)
       list[#list + 1] = { id = id, label = label, kind = kind, page = page, mode = bind.mode, on = Config.get(id) == true or (kind == "button" and Config.isActive(id)) }
     end
@@ -20302,7 +20366,7 @@ function Keys.all()
   end
   local out = {}
   for id, bind in pairs(Config.binds) do
-    if bind.key then
+    if bind.key and not (Config.isolated and Config.isolated(id)) then
       local label, kind, page = featureOf(id)
       out[#out + 1] = { id = id, key = bind.key, label = label, kind = kind, page = page, mode = bind.mode, on = Config.get(id) == true or (kind == "button" and Config.isActive(id)) }
     end
@@ -26634,6 +26698,7 @@ function V.start()
   Config.define("app.vader.textSize", 100)
   Config.define("app.vader.watermark", true)
   Config.define("app.askLook", true)
+  Config.define("app.gameVisuals", true)
   Config.on("app.gui", function(look)
     if look == "vaderpaste" then
       Window.show(false)
@@ -27808,10 +27873,53 @@ local function start(hub)
   -- measured within minutes of each other, 0.05 to 0.13 s against 0.09 to 0.18. The wait learned
   -- from long hops, kept inside what short ones were seen to take, and a little over.
   local function lagNear() return math.clamp(lag() - 0.02, 0.13, 0.2) + NEAR_SPARE end
-  local function ping()
+  -- Smart lag compensation. The ping read raw jumps for a frame or two now and then, and every lead and wait here is
+  -- built on it: a spike became a hit claimed far ahead of where the target was. So it is read ten times a second into a
+  -- window (Resolver > Lag window), and what is used is the window's median, which a spike or two cannot move. The
+  -- window's spread (median absolute deviation) is kept as DH.pingJitter, and DH.pingSpike says the last read was a spike.
+  -- (kept in DH.pingKit, not in locals: this function is at Luau's limit of 200)
+  DH.pingKit = { window = {}, at = 0, used = nil }
+  function DH.readPing()
     local ok, value = pcall(function() return LP:GetNetworkPing() end)
     return ok and type(value) == "number" and value or 0.05
   end
+  function DH.middle(list)
+    local sorted = table.clone(list)
+    table.sort(sorted)
+    return sorted[math.max(1, math.floor((#sorted + 1) / 2))]
+  end
+  local function ping()
+    local kit, now = DH.pingKit, os.clock()
+    if kit.used == nil or now - kit.at >= 0.1 then
+      kit.at = now
+      local raw = DH.readPing()
+      DH.pingRaw = raw
+      if Config.get("dahood.smartLag") == false then
+        kit.used, DH.pingJitter, DH.pingSpike = raw, 0, false
+        table.clear(kit.window)
+      else
+        local window = kit.window
+        window[#window + 1] = { now, raw }
+        local keep = math.clamp(tonumber(Config.get("dahood.lagWindow")) or 2, 0.5, 8)
+        while window[1] and now - window[1][1] > keep do table.remove(window, 1) end
+        local seen = {}
+        for index, entry in ipairs(window) do seen[index] = entry[2] end
+        if #seen >= 3 then
+          local mid = DH.middle(seen)
+          local off = {}
+          for index, value in ipairs(seen) do off[index] = math.abs(value - mid) end
+          local spread = DH.middle(off)
+          kit.used, DH.pingJitter = mid, spread
+          DH.pingSpike = raw > mid + 3 * math.max(spread, 0.005)
+        else
+          kit.used, DH.pingJitter, DH.pingSpike = raw, 0, false
+        end
+      end
+    end
+    DH.pingUsed = kit.used
+    return kit.used or 0.05
+  end
+  DH.ping = ping
   local function serverNow()
     local ok, value = pcall(function() return workspace:GetServerTimeNow() end)
     return ok and value or os.time()
@@ -30949,6 +31057,10 @@ local function start(hub)
     -- one that comes to it was out, and long before a held shot behind one that hit it was due)
     if (stay.tries or 0) >= ((stay.press or stay.lure) and side.PRESS.TRIES or TRIES) then
       side.farDebug(stay, gun, "gave up: " .. tostring(stay.tries) .. " tries and the server took none", origins, hits, now)
+      if DH.tuneSee and not stay.seenFail and not (stay.press or stay.lure or stay.den or stay.pad) then
+        stay.seenFail = true
+        DH.tuneSee(false, stay.tries)
+      end
       stay.failed = true; return
     end
     if not stay.tried then
@@ -31070,6 +31182,11 @@ local function start(hub)
       end
     end
     DH.answer = DH.answer and (DH.answer * 0.7 + (now - first) * 0.3) or (now - first)
+    if DH.tuneSee and not (stay.press or stay.lure or stay.den or stay.pad) then
+      local index = 0     -- (which try it was that the server took: 1 is the first)
+      for at, sent in ipairs(stay.sends) do if sent <= first + 1e-6 then index = at end end
+      DH.tuneSee(true, index)
+    end
     DH.taken += shots
     if stay.flak then DH.flakTaken += 1 else DH.early += (#stay.sends - tries) * stay.shots end
     if stay.snipe then DH.snipeTaken = (DH.snipeTaken or 0) + 1 end
@@ -34842,7 +34959,114 @@ function DH.tunePut(entry, value)
   elseif where == "PRESS" then if DH.PRESS then DH.PRESS[entry[2]] = value end
   else where(value) end
 end
+-- ---------------------------------------------------------------- auto-tune
+-- Watches how its own shots land and moves the few numbers that decide how soon one does: the server lag guess, the
+-- retry gap, the tries, and the claims a shot. A stay is "taken" when the server took one of its tries (and which try
+-- that was), or "gave up" when none was. Every four stays, over the last sixteen, it moves each number toward what they
+-- say, by at most a quarter at a time and never outside 40% to 160% of the measured number or the slider's own range.
+-- Your numbers from before it started are kept: "Revert auto-tune" puts them back.
+DH.auto = { log = {}, fresh = 0, runs = 0, rate = nil, tried = nil }
+function DH.tuneEntry(key)
+  for _, entry in ipairs(DH.TUNE) do if entry[1] == "core" and entry[2] == key then return entry end end
+end
+-- every number it may move: { id, least, most, whole }
+function DH.autoLimits(key)
+  local entry = DH.tuneEntry(key)
+  if not (entry and entry.id) then return nil end
+  local base = Config.defaults[entry.id]
+  if type(base) ~= "number" then return nil end
+  local least, most = math.max(entry[5], base * 0.4), math.min(entry[6], base * 1.6)
+  local whole = entry[7] >= 1
+  if whole then least, most = math.ceil(least), math.floor(most) end
+  return entry.id, least, most, whole
+end
+function DH.autoNudge(key, target)
+  local id, least, most, whole = DH.autoLimits(key)
+  if not id then return end
+  local now = Config.get(id)
+  if type(now) ~= "number" or target ~= target then return end
+  local room = math.max(math.abs(now) * 0.25, whole and 1 or 0.005)
+  local value = math.clamp(math.clamp(target, now - room, now + room), least, most)
+  value = whole and math.floor(value + 0.5) or math.floor(value * 200 + 0.5) / 200
+  if value ~= now then Config.set(id, value) end
+end
+function DH.tuneAuto()
+  local auto = DH.auto
+  local log, takes, index = auto.log, 0, {}
+  for _, row in ipairs(log) do
+    if row[1] then takes += 1; index[#index + 1] = row[2] end
+  end
+  if #log == 0 then return end
+  table.sort(index)
+  auto.rate = takes / #log
+  auto.runs += 1
+  -- what the server's own lag has been timed at: the number it starts every stay from, so the next one starts there
+  if DH.lag then DH.autoNudge("LAG", DH.lag) end
+  if #index >= 3 then
+    local median = index[math.ceil(#index / 2)]
+    local late = index[math.max(1, math.ceil(#index * 0.9))]
+    -- tries: enough for nine takes in ten and half as many again, and a little over; a place that has not taken by then is lost
+    DH.autoNudge("TRIES", math.ceil(late * 1.5) + 3)
+    -- retry gap: a third of the time an answer takes when it is known; shorter again while takes come late (the gap is
+    -- what a late one waits on), a little longer while the first try takes (nothing was gained by asking sooner)
+    local retry = Config.get("dahood.k.RETRY")
+    local target = DH.answer and math.clamp(DH.answer * 0.35, 0.02, 0.2) or retry
+    if type(retry) == "number" then
+      if median >= 3 then target = math.min(target, retry * 0.85)
+      elseif median == 1 and late <= 2 then target = math.max(target, retry * 1.1) end
+      DH.autoNudge("RETRY", target)
+    end
+  end
+  -- claims a shot: more while under half are taken, fewer while nearly all are (a shot that always lands needs fewer)
+  if #log >= 8 then
+    local claims = Config.get("dahood.k.CLAIMS")
+    if type(claims) == "number" then
+      if auto.rate < 0.5 then DH.autoNudge("CLAIMS", claims + 1)
+      elseif auto.rate > 0.9 and #log >= 12 then DH.autoNudge("CLAIMS", claims - 1) end
+    end
+  end
+end
+-- one result in: taken (and which try) or given up
+function DH.tuneSee(taken, index)
+  if not Config.get("dahood.autotune") then return end
+  local auto = DH.auto
+  auto.log[#auto.log + 1] = { taken, index or 0 }
+  if #auto.log > 16 then table.remove(auto.log, 1) end
+  auto.fresh += 1
+  if auto.fresh >= 4 and #auto.log >= 8 then
+    auto.fresh = 0
+    B.try("dahood.autotune", DH.tuneAuto)
+  end
+end
+-- the numbers as they were when it started (kept in the settings, so they outlive a restart), put back
+function DH.tuneBase()
+  local base = Config.get("dahood.autotune.base")
+  if type(base) ~= "table" or next(base) ~= nil then return end
+  local fresh = {}
+  for _, key in ipairs({ "LAG", "RETRY", "TRIES", "CLAIMS" }) do
+    local id = DH.autoLimits(key)
+    if id then fresh[id] = Config.get(id) end
+  end
+  Config.set("dahood.autotune.base", fresh)
+end
+function DH.tuneRevert()
+  local base = Config.get("dahood.autotune.base")
+  local put = 0
+  if type(base) == "table" then
+    for id, value in pairs(base) do
+      if type(value) == "number" then Config.set(id, value); put += 1 end
+    end
+  end
+  Config.set("dahood.autotune.base", {})
+  table.clear(DH.auto.log)
+  DH.auto.fresh, DH.auto.runs, DH.auto.rate = 0, 0, nil
+  return put
+end
 function DH.tuneStart()
+  Config.define("dahood.smartLag", true)
+  Config.define("dahood.lagWindow", 2)
+  Config.define("dahood.autotune", false)
+  Config.define("dahood.autotune.base", {})
   for _, entry in ipairs(DH.TUNE) do
     -- (its setting: the press's numbers have names of their own, RETRY and the rest, so theirs say so)
     entry.id = entry.id or ("dahood.k." .. (entry[9] == "PRESS" and "PRESS_" or "") .. entry[2])
@@ -34857,6 +35081,7 @@ function DH.tuneStart()
       Config.on(entry.id, function(value) DH.tunePut(entry, value) end, true)
     end
   end
+  Config.on("dahood.autotune", function(on) if on then DH.tuneBase() end end, true)
 end
 -- back to the measured numbers, all of them
 function DH.tuneReset()
@@ -35432,6 +35657,29 @@ local function resolverPage(hub)
       DH.tuneReset()
       Window.toast({ title = "Resolver reset", text = "Back to the measured numbers.", icon = "radar", time = 2.5 })
     end })
+    core:toggle({ id = "dahood.autotune", label = "Auto-tune", desc = "Watches which shots the server takes and tunes the lag guess, retry gap, tries and claims a shot toward landing sooner. Your numbers from before are kept.", default = false })
+    core:button({ id = "dahood.autotuneRevert", label = "Revert auto-tune", desc = "Back to the numbers you had when Auto-tune was switched on.", text = "Revert", run = function()
+      local put = DH.tuneRevert()
+      Window.toast({ title = "Auto-tune reverted", text = put > 0 and (put .. " numbers put back.") or "Nothing had been changed.", icon = "radar", time = 2.5 })
+    end })
+    local tuning = core:note({ icon = "activity", text = "" })
+    core:toggle({ id = "dahood.smartLag", label = "Smart lag compensation", desc = "Leads and waits use the median of your last ping reads, so a spike for a frame or two does not move them.", default = true, children = function(sub)
+      sub:slider({ id = "dahood.lagWindow", label = "Lag window", desc = "How many seconds of ping reads the median is taken over.", min = 0.5, max = 8, step = 0.5, default = 2, suffix = " s" })
+    end })
+    local pinging = core:note({ icon = "activity", text = "" })
+    Motion.every(function()
+      if not (tuning.frame.Parent and Window.anyOpen()) then return end
+      if DH.ping then DH.ping() end      -- (read here too, so the line below is live while nothing is shooting)
+      local auto = DH.auto
+      if not Config.get("dahood.autotune") then tuning.set("Auto-tune is off.")
+      elseif not auto.rate then tuning.set(string.format("Waiting for shots: %d of 8 seen.", #auto.log))
+      else
+        tuning.set(string.format("Taken %d%% of the last %d. Tuned %d time%s. Tries %s, retry gap %.3f s, claims %s.", math.floor(auto.rate * 100 + 0.5), #auto.log, auto.runs,
+          auto.runs == 1 and "" or "s", tostring(Config.get("dahood.k.TRIES")), Config.get("dahood.k.RETRY") or 0, tostring(Config.get("dahood.k.CLAIMS"))))
+      end
+      pinging.set(string.format("Ping %d ms read, %d ms used, spread %d ms%s.", math.floor((DH.pingRaw or 0) * 1000 + 0.5), math.floor((DH.pingUsed or 0) * 1000 + 0.5), math.floor((DH.pingJitter or 0) * 1000 + 0.5),
+        DH.pingSpike and " (a spike, held back)" or ""))
+    end, 1, "dahood.tune.line")
     DH.tuneSliders(core, "core")
     core:toggle({ id = "dahood.strikeSnap", label = "Strike on snap", desc = "For a target that freezes, then suddenly updates position: bypasses the extra hopper settling wait briefly after that snap. Experimental; the visible position may still differ from the server hitbox.", default = false, children = function(sub)
       sub:slider({ id = "dahood.strikeSnapMin", label = "Minimum freeze", desc = "How long the target must have stayed still before a snap qualifies.", min = 0.25, max = 5, step = 0.05, default = 0.75, suffix = " s" })
@@ -47522,6 +47770,7 @@ local function boot()
   Window.build()
   -- the game is looked up first: its module can ask for Universal not to be loaded at all
   if B.Registry then B.try("registry.pick", B.Registry.pick) end
+  if B.Registry then B.try("registry.isolate", B.Registry.isolate) end
   for _, register in ipairs(B.pages or {}) do
     local name = B.universalPages and B.universalPages[register]
     if not name or not B.Registry or B.Registry.keeps(name) then B.try("pages", register) end
