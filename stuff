@@ -7185,8 +7185,17 @@ end
 -- Everyone in play: the players, and the NPCs when they are switched on. Rebuilt only when someone comes or goes.
 Roster.npcList, Roster.npcByModel = {}, {}
 local viewList, viewDirty = {}, true
+-- NPCs belong to Universal's Players page. A game that keeps only Visuals (Da Hood)
+-- must not inherit a previously saved players.npcs=true setting just because ESP starts Roster.
+local function npcAllowed()
+  local registry = B.Registry
+  if registry and registry.active and type(registry.keeps) == "function" then
+    return registry.keeps("players") == true
+  end
+  return true
+end
 function Roster.view()
-  if #Roster.npcList == 0 then return Roster.list end
+  if not npcAllowed() or #Roster.npcList == 0 then return Roster.list end
   if viewDirty then
     table.clear(viewList)
     for _, entry in ipairs(Roster.list) do viewList[#viewList + 1] = entry end
@@ -7212,7 +7221,7 @@ Roster.dropNpc = npcRemove
 
 local npcCount = 0
 local function npcAdd(model)
-  if not B.alive or not Config.get("players.npcs") then return end
+  if not B.alive or not npcAllowed() or not Config.get("players.npcs") then return end
   if not model or not model.Parent or Roster.npcByModel[model] or #Roster.npcList >= 150 then return end
   if not model:IsA("Model") or model == B.LP.Character or Players:GetPlayerFromCharacter(model) then return end
   if not model:FindFirstChildOfClass("Humanoid") then return end
@@ -7273,7 +7282,9 @@ end
 local npcConnection
 local function npcMode(on)
   if npcConnection then npcConnection:Disconnect(); npcConnection = nil end
-  if not on then
+  -- The saved toggle may be on from a previous Universal session. Only start the
+  -- scanner when the active game actually includes Universal's Players page.
+  if not on or not npcAllowed() then
     for model in pairs(table.clone(Roster.npcByModel)) do npcRemove(model) end
     return
   end
@@ -27734,6 +27745,7 @@ DH.ammoItem = ammoItem
 
 -- ---------------------------------------------------------------- the module
 local function start(hub)
+  local F = {}
   local Players, RunService = S.Players, S.RunService
   local LP = B.LP
   local O
@@ -27776,65 +27788,66 @@ local function start(hub)
   -- untouched. This is a SEPARATE anchor, used only for where the body hides (the Sky wait-in's base, the Void spam spot):
   -- a short list of remembered points, picked from instead of always home, so a resolver that has learned one fixed
   -- hangout does not keep finding it. Off by default (anchor() is then just home, the old behaviour exactly).
-  local safeState = { spots = {}, used = {}, max = 8, at = nil, now = 0 }
+  local safeSpots, safeUsed = {}, {}        -- safeSpots: a ring of up to SAFE_MAX positions; safeUsed: last time each was picked
+  local SAFE_MAX = 8
   -- Remembered positions are stored as plain XYZ numbers in the active config profile. Vector3
   -- values themselves are not JSON values, so convert at the file boundary and rebuild on load.
-  safeState.saved = Config.define("dahood.safeSpotPositions", {})
-  if type(safeState.saved) == "table" then
-    for _, point in ipairs(safeState.saved) do
+  local savedSpots = Config.define("dahood.safeSpotPositions", {})
+  if type(savedSpots) == "table" then
+    for _, point in ipairs(savedSpots) do
       if type(point) == "table" then
         local x, y, z = tonumber(point.x), tonumber(point.y), tonumber(point.z)
         if x and y and z and x == x and y == y and z == z then
-          safeState.spots[#safeState.spots + 1] = Vector3.new(x, y, z)
-          if #safeState.spots >= safeState.max then break end
+          safeSpots[#safeSpots + 1] = Vector3.new(x, y, z)
+          if #safeSpots >= SAFE_MAX then break end
         end
       end
     end
   end
-  function safeState.persist()
+  F.persistSafeSpots = function()
     local encoded = {}
-    for _, point in ipairs(safeState.spots) do
+    for _, point in ipairs(safeSpots) do
       encoded[#encoded + 1] = { x = point.X, y = point.Y, z = point.Z }
     end
     Config.set("dahood.safeSpotPositions", encoded)
     Config.flush()
   end
-  safeState.at, safeState.now = nil, 0            -- the spot in use, and when it was chosen
+  local safeAt, safeNow = nil, 0            -- the spot in use, and when it was chosen
   function DH.rememberSpot()
     local root = B.root()
     if not root then return false, "no body to remember a spot from" end
-    table.insert(safeState.spots, root.Position)
-    if #safeState.spots > safeState.max then table.remove(safeState.spots, 1) end
-    safeState.persist()
+    table.insert(safeSpots, root.Position)
+    if #safeSpots > SAFE_MAX then table.remove(safeSpots, 1) end
+    F.persistSafeSpots()
     return true
   end
   function DH.forgetSpots()
-    table.clear(safeState.spots); table.clear(safeState.used); safeState.at = nil
-    safeState.persist()
+    table.clear(safeSpots); table.clear(safeUsed); safeAt = nil
+    F.persistSafeSpots()
   end
-  function DH.safeSpotCount() return #safeState.spots end
+  function DH.safeSpotCount() return #safeSpots end
   -- Which point hiding uses right now: home, unless Rotate safe spots is on and at least one has been remembered. Every
   -- Switch every seconds it may change, to whichever remembered point (home included) is nearest where the body actually
   -- is and was not the one just used (so two cycles running do not sit at the same spot back to back); with only one to
   -- pick from, it stays there.
   local function anchor()
     local homePos = home and home.Position
-    if not (O.safeSpots and #safeState.spots > 0 and homePos) then return homePos end
+    if not (O.safeSpots and #safeSpots > 0 and homePos) then return homePos end
     local now = os.clock()
-    if safeState.at and now - safeState.now < math.max(O.safeSpotEvery or 45, 1) then return safeState.at end
+    if safeAt and now - safeNow < math.max(O.safeSpotEvery or 45, 1) then return safeAt end
     local root = B.root()
     local at = root and root.Position or homePos
     local pool = { homePos }
-    for _, spot in ipairs(safeState.spots) do pool[#pool + 1] = spot end
+    for _, spot in ipairs(safeSpots) do pool[#pool + 1] = spot end
     local best, bestD
     for _, spot in ipairs(pool) do
-      if spot ~= safeState.at or #pool == 1 then
+      if spot ~= safeAt or #pool == 1 then
         local d = (spot - at).Magnitude
         if not bestD or d < bestD then best, bestD = spot, d end
       end
     end
-    safeState.at, safeState.now = best or homePos, now
-    return safeState.at
+    safeAt, safeNow = best or homePos, now
+    return safeAt
   end
   local folder, focus, strict, loose, roam
   local watching                                -- the player whose view is being watched (Player tab)
@@ -27898,29 +27911,29 @@ local function start(hub)
   DH.rate.margin, DH.rate.gap = O.margin, O.switchWait
   DH.options = O
 
-  local function mainEvent()
+  F.mainEvent = function()
     if not (event and event.Parent) then event = S.ReplicatedStorage:FindFirstChild("MainEvent") end
     return event
   end
-  local function effectsOf(character) return character and character:FindFirstChild("BodyEffects") end
-  local function dataFolder() return LP:FindFirstChild("DataFolder") end
+  F.effectsOf = function(character) return character and character:FindFirstChild("BodyEffects") end
+  F.dataFolder = function() return LP:FindFirstChild("DataFolder") end
   local function cash()
-    local data = dataFolder()
+    local data = F.dataFolder()
     local value = data and data:FindFirstChild("Currency")
     return value and tonumber(value.Value) or 0
   end
   local function reserve(gun)
-    local data = dataFolder()
+    local data = F.dataFolder()
     local inventory = data and data:FindFirstChild("Inventory")
     local value = inventory and inventory:FindFirstChild(gun)
     return value and tonumber(value.Value) or 0
   end
-  local function armorOf(character)
-    local effects = effectsOf(character)
+  F.armorOf = function(character)
+    local effects = F.effectsOf(character)
     local value = effects and effects:FindFirstChild("Armor")
     return value and tonumber(value.Value) or 0
   end
-  local function myTool(name)
+  F.myTool = function(name)
     local character = B.character()
     local tool = character and character:FindFirstChild(name)
     if tool and tool:IsA("Tool") then return tool, true end
@@ -27929,13 +27942,13 @@ local function start(hub)
     if tool and tool:IsA("Tool") then return tool, false end
     return nil, false
   end
-  DH.cash, DH.reserve, DH.tool = cash, reserve, myTool
+  DH.cash, DH.reserve, DH.tool = cash, reserve, F.myTool
   -- how long the server has needed here before it takes a shot from a new place
   local function lag() return DH.lag or LAG end
   -- After a hop of under a hundred studs the server has the body sooner than after a long one:
   -- measured within minutes of each other, 0.05 to 0.13 s against 0.09 to 0.18. The wait learned
   -- from long hops, kept inside what short ones were seen to take, and a little over.
-  local function lagNear() return math.clamp(lag() - 0.02, 0.13, 0.2) + NEAR_SPARE end
+  F.lagNear = function() return math.clamp(lag() - 0.02, 0.13, 0.2) + NEAR_SPARE end
   -- Asked for 2026-12-20: "smarter lag compensation... rolling median of ping and ignore spikes, so one lag spike
   -- doesn't ruin the lead calculation." Raw GetNetworkPing() can jump for one read (a GC pause, a hitch) and every
   -- line that reads ping() (lead, air lead, the shopping waits, the retry gap) felt that single bad read at once.
@@ -27960,7 +27973,7 @@ local function start(hub)
     local n = #sorted
     return n % 2 == 1 and sorted[(n + 1) // 2] or (sorted[n // 2] + sorted[n // 2 + 1]) / 2
   end
-  local function serverNow()
+  F.serverNow = function()
     local ok, value = pcall(function() return workspace:GetServerTimeNow() end)
     return ok and value or os.time()
   end
@@ -27968,23 +27981,23 @@ local function start(hub)
   -- client and been held back to be drawn smoothly; the claim then has to go up. Both trips are this
   -- client's own (the target's own trip is in what is drawn and in what the server has alike), so
   -- the lead is a fixed part and this client's round trip. Or the figure that is set by hand.
-  local function leadNow()
+  F.leadNow = function()
     if O.predict == "manual" then return O.lead end
     -- (by hand, the same two parts: a fixed one and so many times the ping)
     if O.predict == "custom" then return math.max(O.leadBase + O.leadMult * ping(), 0) end
     return LEAD_BASE + 2 * ping()
   end
-  DH.lead = leadNow
+  DH.lead = F.leadNow
   -- How far ahead of what is drawn a falling body is taken to be, for the stomp: what is drawn of it
   -- is old by the trip down and the time it is held back, and where the server has this body is old
   -- by the trip up and the time between its looks.
-  local function airLead() return AIR_BASE + 2 * ping() end
-  DH.airLead = airLead
+  F.airLead = function() return AIR_BASE + 2 * ping() end
+  DH.airLead = F.airLead
   -- and of that, how old what is drawn of it is
-  local function airSeen() return airLead() - AIR_MINE end
+  F.airSeen = function() return airLead() - AIR_MINE end
 
   -- ---------------------------------------------------------------- what is on screen
-  local function setStatus(text)
+  F.setStatus = function(text)
     if DH.status == text then return end
     DH.status = text
     if statusLabel then
@@ -28033,7 +28046,7 @@ local function start(hub)
       if beam.Parent then beam.Transparency = 0.15 + 0.85 * p end
     end, function() beam:Destroy() end)
   end
-  local function paintTint()
+  F.paintTint = function()
     if not tint then return end
     tint.Enabled = O.tint and DH.on
     tint.TintColor = O.tintColor
@@ -28059,7 +28072,7 @@ local function start(hub)
     pinned.air = nil
     if not onPlayer then over, overAt = nil, nil end
   end
-  local function voidPoint()
+  F.voidPoint = function()
     local far, jitter = O.voidFar, math.max(O.voidJitter, 500)      -- never one spot: a new place every frame
     -- Roaming, it is a new way off the map every frame as well: right round it, as far out as is set,
     -- so two frames running are up to twice that apart. Nothing can come to where it was: a hit has
@@ -28074,15 +28087,15 @@ local function start(hub)
   -- rising and falling. Neither is ever in one place long enough to be hit: a hit has to be within 22
   -- studs of where the server has had the body for a moment, and it has it somewhere else every frame.
   -- Hidden without the ragebot running, it is always the far void.
-  local function waitPoint(dt)
+  F.waitPoint = function(dt)
     local kind = DH.on and O.wait or "void"
-    if kind == "void" then return voidPoint() end
+    if kind == "void" then return F.voidPoint() end
     if kind == "sky" and DH.skyPoint then return DH.skyPoint(dt) end   -- (side is made further down: start() is at the 200-local limit)
     local player = DH.target or lastTarget
     local character = player and player.Parent and player.Character
     local torso = character and character.Parent and torsoOf(character)
     local centre = torso and torso.Position or cloudAt or (home and home.Position)
-    if not centre then return voidPoint() end
+    if not centre then return F.voidPoint() end
     cloudAt = centre
     local reach = math.clamp(O.cloud, 40, 5000)
     if kind == "cyclone" then
@@ -28118,17 +28131,17 @@ local function start(hub)
   -- For how long the body has been moving in one piece: since its place last hopped. The server
   -- takes nothing from a new place for a moment after a hop; a swing about the place, a walk after a
   -- target or a flight alongside one (495 studs a second was ridden) never starts that wait again.
-  local function settledFor(now)
+  F.settledFor = function(now)
     if #trail == 0 then return 0 end
     return now - math.max(hopAt, trail[1][1])
   end
-  DH.settledFor = settledFor
+  DH.settledFor = F.settledFor
   -- Has the body been straight over this point, near enough to stomp, for the last `seconds`? A
   -- stomp is judged from where the server has had the body, so every place it has been lately has
   -- to do: one that misses keeps the next from counting for half a second.
   -- For a body that falls (`lead`), each place the body has been is held against where the other
   -- was by the time the server had this one there: what is drawn of it now, taken back along its fall.
-  local function bodyAt(ahead, now)
+  F.bodyAt = function(ahead, now)
     local after = ahead + (now - fall.time)
     local velocity = fall.velocity
     return fall.at + Vector3.new(velocity.X * after, velocity.Y * after - 0.5 * workspace.Gravity * after * after, velocity.Z * after)
@@ -28191,14 +28204,14 @@ local function start(hub)
     end
     fall.at, fall.velocity, fall.time = at, Vector3.new(drift.X, torso.AssemblyLinearVelocity.Y, drift.Z), now
   end
-  local function stoodOver(torso, seconds, now, lead)
+  F.stoodOver = function(torso, seconds, now, lead)
     if #trail == 0 or now - trail[1][1] < seconds then return false end
     local point = torso.Position
     for index = #trail, 1, -1 do
       local sample = trail[index]
       local age = now - sample[1]
       if age > seconds then break end
-      local off = sample[2] - (lead and bodyAt(lead - age, now) or point)
+      local off = sample[2] - (lead and F.bodyAt(lead - age, now) or point)
       if Vector3.new(off.X, 0, off.Z).Magnitude > (lead and AIR_FLAT or OVER_SLACK) then return false end
       if lead then
         if math.abs(off.Y - AIR_UP) > AIR_SLACK then return false end
@@ -28209,37 +28222,37 @@ local function start(hub)
     end
     return true
   end
-  local function clearLine(from, to, params) return workspace:Raycast(from, to - from, params) == nil end
+  F.clearLine = function(from, to, params) return workspace:Raycast(from, to - from, params) == nil end
   -- Who is carrying a knocked body, and whether it is being carried at all. The game hangs a
   -- GRABBING_CONSTRAINT in a body that has been picked up, and the BodyEffects.Grabbed of whoever
   -- carries it points at that body.
-  local function carrierOf(character)
+  F.carrierOf = function(character)
     if not (character and character:FindFirstChild("GRABBING_CONSTRAINT")) then return nil, false end
     for _, player in ipairs(Players:GetPlayers()) do
       local theirs = player.Character
-      local effects = theirs and theirs ~= character and effectsOf(theirs)
+      local effects = theirs and theirs ~= character and F.effectsOf(theirs)
       local grabbed = effects and effects:FindFirstChild("Grabbed")
       if grabbed and grabbed.Value == character then return player, true end
     end
     return nil, true
   end
-  DH.carrierOf = carrierOf
+  DH.carrierOf = F.carrierOf
   -- the body a player is carrying, if any
-  local function loadOf(character)
-    local effects = effectsOf(character)
+  F.loadOf = function(character)
+    local effects = F.effectsOf(character)
     local grabbed = effects and effects:FindFirstChild("Grabbed")
     local load = grabbed and grabbed.Value
     return typeof(load) == "Instance" and load.Parent ~= nil and load or nil
   end
   -- Marked, or lately seen carrying off someone who is; or one that another file says is a target
   -- (everyone, whoever is near, whoever has hurt this body), unless it says that one is spared.
-  local function wanted(player, now)
+  F.wanted = function(player, now)
     -- a job (Bring, a bounty, a shot from far) is about one player: only that one, while it lasts.
     -- If they are being carried, the carrier is wanted too so the bot kills them first and frees the body.
     local job = DH.job
     if job then
       if player == job.player then return true end
-      local carrier = carrierOf(job.player.Character)
+      local carrier = F.carrierOf(job.player.Character)
       if carrier and carrier == player and carrier ~= LP then return true end
       return false
     end
@@ -28257,7 +28270,7 @@ local function start(hub)
     end
     return false
   end
-  DH.wanted = wanted
+  DH.wanted = F.wanted
   -- true when something besides marks can make a player a target (see dahood_who.lua)
   function DH.hunting()
     for _, on in ipairs(DH.huntingAlso or {}) do
@@ -28266,16 +28279,16 @@ local function start(hub)
     return false
   end
   -- off the map: farther from where the body stood than anyone walks or flies about a fight
-  local function offMap(position)
+  F.offMap = function(position)
     if not home then return false end
     local away = position - home.Position
     return away.Y > LURE_DEEP or away.Y < -LURE_UNDER or Vector3.new(away.X, 0, away.Z).Magnitude > LURE_FAR
   end
-  DH.offMap = offMap
-  local function ignoring(character)
+  DH.offMap = F.offMap
+  F.ignoring = function(character)
     local ignore = { B.character(), character, folder }
     -- (a body it is carrying is not in the way of a shot at it)
-    local load = loadOf(character)
+    local load = F.loadOf(character)
     if load then ignore[#ignore + 1] = load end
     local ignored = workspace:FindFirstChild("Ignored")
     if ignored then ignore[#ignore + 1] = ignored end
@@ -28311,7 +28324,7 @@ local function start(hub)
       for _, other in ipairs(out) do
         if (other - origin).Magnitude < APART then known = true; break end
       end
-      if not known and #out < CLAIMS and (origin - hit).Magnitude <= range and clearLine(origin, hit, strict) then
+      if not known and #out < CLAIMS and (origin - hit).Magnitude <= range and F.clearLine(origin, hit, strict) then
         out[#out + 1] = origin
         known = true
       end
@@ -28336,7 +28349,7 @@ local function start(hub)
           for _, other in ipairs(out) do
             if (other - from).Magnitude < APART then known = true; break end
           end
-          if not known and (from - hit).Magnitude <= range and clearLine(from, hit, strict) then out[#out + 1] = from end
+          if not known and (from - hit).Magnitude <= range and F.clearLine(from, hit, strict) then out[#out + 1] = from end
           break
         end
       end
@@ -28351,7 +28364,7 @@ local function start(hub)
     local speed = seen.present and seen.kind == "moving" and seen.velocity.Magnitude or 0
     -- (2026-10-28) Along the path it is on, curved as it curves, and centred where it has turned out
     -- to be: see side.learn. Its places of the last moments are no longer only a line.
-    if O.learn and seen.at and speed > 2 then return DH.spreadMarks(hit, seen, player, leadNow()) end
+    if O.learn and seen.at and speed > 2 then return DH.spreadMarks(hit, seen, player, F.leadNow()) end
     if speed * 0.1 <= HIT_SLACK then return { hit } end
     local step = seen.velocity.Unit * MARK_APART
     if speed * 0.1 <= HIT_SLACK + MARK_APART then return { hit, hit + step, hit - step } end
@@ -28370,7 +28383,7 @@ local function start(hub)
   -- One place of a swarm, by its kind: all over a ball about them from half way out (swarm), a cap
   -- overhead (above), the shell at that distance (around), a band round them (circle), a fan at
   -- their back (behind).
-  local function swarmPlace(far, kind, back, ahead)
+  F.swarmPlace = function(far, kind, back, ahead)
     local yaw, pitch, out = math.random() * math.pi * 2, math.rad(8 + math.random() * 76), 0.55 + 0.45 * math.random()
     if kind == "above" then
       pitch, out = math.rad(32 + math.random() * 56), 0.6 + 0.4 * math.random()
@@ -28477,7 +28490,7 @@ local function start(hub)
     for extra = 0, 4 do
       local angle = at + extra * step * 0.5
       local offset = side.strafeOffset(kind, angle, size)
-      if clearLine(centre + offset, centre, strict) then
+      if F.clearLine(centre + offset, centre, strict) then
         s.phase, s.last = angle, offset
         return offset
       end
@@ -28515,14 +28528,14 @@ local function start(hub)
     side.EDGE.ways[#side.EDGE.ways + 1] = Vector3.new(way[1], way[2], way[3]).Unit
   end
   function side.edge(character, aimPart)
-    ignoring(character)
+    F.ignoring(character)
     local from = aimPart.Position
     for _, far in ipairs(side.EDGE.from) do
       for _, way in ipairs(side.EDGE.ways) do
         local point = from + way * far
         for index = 1, 6 do
           local probe = point + side.EDGE.ways[index] * side.EDGE.probe
-          if clearLine(probe, point, strict) and clearLine(point, probe, strict) then return point end
+          if F.clearLine(probe, point, strict) and F.clearLine(point, probe, strict) then return point end
         end
       end
     end
@@ -28532,7 +28545,7 @@ local function start(hub)
   function side.openOnly(centre, point)
     local kept = {}
     for _, offset in ipairs(pool.list) do
-      if clearLine(point, centre + offset, strict) then kept[#kept + 1] = offset end
+      if F.clearLine(point, centre + offset, strict) then kept[#kept + 1] = offset end
     end
     pool.list = kept
     if #kept == 0 then pool.blind, pool.column, pool.swarm = true, false, false end
@@ -28547,7 +28560,7 @@ local function start(hub)
       side.overlap = OverlapParams.new()
       side.overlap.FilterType = Enum.RaycastFilterType.Include
     end
-    ignoring(character)
+    F.ignoring(character)
     side.overlap.FilterDescendantsInstances = { world }
     local look = math.min(reach, BUNKER_LOOK)
     local parts = workspace:GetPartBoundsInBox(CFrame.new(aimAt), Vector3.new(look * 2, look * 2, look * 2), side.overlap)
@@ -28580,7 +28593,7 @@ local function start(hub)
           local rel = block.part.CFrame:PointToObjectSpace(block.at) + Vector3.new((math.random() * 2 - 1) * 6, (math.random() * 2 - 1) * 3, (math.random() * 2 - 1) * 6)
           at = block.part.CFrame:PointToWorldSpace(Vector3.new(math.clamp(rel.X, -block.inner.X, block.inner.X), math.clamp(rel.Y, block.low, block.high), math.clamp(rel.Z, -block.inner.Z, block.inner.Z)))
         end
-        if (at - aimAt).Magnitude <= reach - 1 and clearLine(at, aimAt, strict) and not clearLine(aimAt, at, strict) then
+        if (at - aimAt).Magnitude <= reach - 1 and F.clearLine(at, aimAt, strict) and not F.clearLine(aimAt, at, strict) then
           found[#found + 1] = at - centre
           if #found >= 16 then return found end
           break
@@ -28599,7 +28612,7 @@ local function start(hub)
     way = way.Unit
     for _, far in ipairs(side.TOWARD) do
       local at = point + way * far
-      if (from - at).Magnitude <= range and clearLine(from, at, strict) then return at end
+      if (from - at).Magnitude <= range and F.clearLine(from, at, strict) then return at end
     end
     return nil
   end
@@ -28633,7 +28646,7 @@ local function start(hub)
       if offset.Y <= -2.5 and Vector3.new(offset.X, 0, offset.Z).Magnitude <= 12 then found[#found + 1] = offset end
     end
     if #found > 0 then return found end
-    ignoring(character)
+    F.ignoring(character)
     local floor = workspace:Raycast(aimAt, Vector3.new(0, -30, 0), strict)
     if not floor then return found end
     local depth = aimAt.Y - floor.Position.Y
@@ -28751,10 +28764,10 @@ local function start(hub)
   end
   function side.skyPoint(dt)
     local base = side.skyBase()
-    if not base then return voidPoint() end
+    if not base then return F.voidPoint() end
     if side.skyShy(os.clock()) then
       DH.skyShy = (DH.skyShy or 0) + 1
-      return voidPoint()
+      return F.voidPoint()
     end
     local now = os.clock()
     local sky = side.sky
@@ -28842,11 +28855,11 @@ local function start(hub)
   side.ARMOR_WAIT = 15                                -- s armor is put off for at the most
   function side.armorRisky(now)
     local me = B.character()
-    if not me or armorOf(me) >= O.armorBelow then side.armorFrom = nil; return false end
+    if not me or F.armorOf(me) >= O.armorBelow then side.armorFrom = nil; return false end
     side.armorFrom = side.armorFrom or now
     if now - side.armorFrom > side.ARMOR_WAIT then return false end
     for _, player in ipairs(Players:GetPlayers()) do
-      if player ~= LP and wanted(player, now) then
+      if player ~= LP and F.wanted(player, now) then
         local state = DH.stateOf(player)
         if state == "up" or state == "down" then return true end
         local since = state == "shield" and player.Character and shieldAt[player.Character]
@@ -28867,7 +28880,7 @@ local function start(hub)
     if not list then list = {}; side.guesses[player] = list end
     local newest = list[#list]
     if newest and now - newest.t < 0.05 then return end
-    local lead = leadNow()
+    local lead = F.leadNow()
     list[#list + 1] = { t = now, due = now + lead, at = seen.at(lead), v = seen.velocity }
     while #list > 30 do table.remove(list, 1) end
   end
@@ -28923,12 +28936,12 @@ local function start(hub)
     if O.wait ~= "sky" or not DH.on then return nil end
     local middle = side.skyMiddle(now)
     if not middle then return nil end
-    if not offMap(position) and (position - middle).Magnitude <= side.skySize() + side.COUNTER.NEAR then
+    if not F.offMap(position) and (position - middle).Magnitude <= side.skySize() + side.COUNTER.NEAR then
       side.skyVisits[player] = now
       return middle
     end
     local came = side.skyVisits[player]
-    if came and now - came < side.COUNTER.KEEP_WAITING and offMap(position) then return middle, true end
+    if came and now - came < side.COUNTER.KEEP_WAITING and F.offMap(position) then return middle, true end
     return nil
   end
   function side.counterOf(player, haunt, now)
@@ -29315,8 +29328,8 @@ local function start(hub)
     if spinning then return now * O.yawSpeed * math.pi * 2 + math.rad(O.yawOffset) end
     return math.rad(O.yawOffset)
   end
-  local function refreshPool(character, centre, aimAt, reach, asked, room)
-    ignoring(character)
+  F.refreshPool = function(character, centre, aimAt, reach, asked, room)
+    F.ignoring(character)
     pool.close, pool.strafe, pool.bunker = false, nil, nil
     local found, column, swarming = {}, false, false
     local kind = asked or side.kindNow or O.hover
@@ -29327,8 +29340,8 @@ local function start(hub)
       local lo = math.min(DH.K.FLOOR_OUT, hi)
       swarm.kind, swarm.back, swarm.far, swarm.reach, swarm.turn = "floor", 0, lo, reach, 1
       for _ = 1, 144 do
-        local offset = swarmPlace(lo + (hi - lo) * math.random(), "floor")
-        if clearLine(centre + offset, aimAt, strict) and clearLine(aimAt, centre + offset, strict) then found[#found + 1] = offset end
+        local offset = F.swarmPlace(lo + (hi - lo) * math.random(), "floor")
+        if F.clearLine(centre + offset, aimAt, strict) and F.clearLine(aimAt, centre + offset, strict) then found[#found + 1] = offset end
       end
       if #found > 0 then
         pool.list, pool.at, pool.owner, pool.blind, pool.column, pool.swarm = found, os.clock(), character, false, false, #found >= 6
@@ -29342,7 +29355,7 @@ local function start(hub)
       local radius = math.clamp(O.radius, 3, math.min(HOVER_MAX, reach * 0.8))
       for index = 1, 24 do
         local offset = side.strafeOffset(kind, index * math.pi / 12, radius)
-        if clearLine(centre + offset, aimAt, strict) then found[#found + 1] = offset end
+        if F.clearLine(centre + offset, aimAt, strict) then found[#found + 1] = offset end
       end
       if #found >= 4 then
         pool.list, pool.at, pool.owner, pool.blind, pool.column, pool.swarm, pool.strafe, pool.radius = found, os.clock(), character, false, false, false, kind, radius
@@ -29361,7 +29374,7 @@ local function start(hub)
         local yaw, pitch = math.random() * math.pi * 2, math.rad(-25 + math.random() * 85)
         local flat = math.cos(pitch)
         local offset = Vector3.new(flat * math.cos(yaw), math.sin(pitch), flat * math.sin(yaw)) * (lo + (hi - lo) * math.random())
-        if clearLine(centre + offset, centre, strict) then found[#found + 1] = offset end
+        if F.clearLine(centre + offset, centre, strict) then found[#found + 1] = offset end
       end
       pool.list, pool.at, pool.owner, pool.blind, pool.column, pool.swarm = found, os.clock(), character, #found < 6, false, #found >= 6
       return
@@ -29375,7 +29388,7 @@ local function start(hub)
         local yaw, pitch = math.random() * math.pi * 2, math.rad(-20 + math.random() * 70)
         local flat = math.cos(pitch)
         local offset = Vector3.new(flat * math.cos(yaw), math.sin(pitch), flat * math.sin(yaw)) * (lo + (hi - lo) * math.random())
-        if clearLine(centre + offset, centre, strict) then found[#found + 1] = offset end
+        if F.clearLine(centre + offset, centre, strict) then found[#found + 1] = offset end
       end
       pool.list, pool.at, pool.owner, pool.blind, pool.column, pool.swarm = found, os.clock(), character, #found < 6, false, #found >= 6
       return
@@ -29393,7 +29406,7 @@ local function start(hub)
         for _, point in ipairs(room.danger or {}) do
           if (point - spot).Magnitude < POUNCE_CLEAR then safe = false; break end
         end
-        if safe and clearLine(spot, room.centre, strict) and clearLine(room.centre, spot, strict) then
+        if safe and F.clearLine(spot, room.centre, strict) and F.clearLine(room.centre, spot, strict) then
           local reached = 0
           for _, mark in ipairs(room.den) do
             if (mark - spot).Magnitude <= reach then reached += 1 end
@@ -29409,8 +29422,8 @@ local function start(hub)
       -- a swarm of its own, about a point over where the body showed itself: every place with a clear line down to there
       swarm.kind, swarm.back, swarm.far, swarm.turn = "lure", 0, reach, 1
       for _ = 1, 96 do
-        local offset = swarmPlace(reach, "lure")
-        if clearLine(centre + offset, aimAt, strict) then found[#found + 1] = offset end
+        local offset = F.swarmPlace(reach, "lure")
+        if F.clearLine(centre + offset, aimAt, strict) then found[#found + 1] = offset end
       end
       pool.list, pool.at, pool.owner, pool.blind, pool.column, pool.swarm = found, os.clock(), character, #found < 6, false, #found >= 6
       return
@@ -29427,9 +29440,9 @@ local function start(hub)
       swarm.reach = reach
       swarm.turn = math.random() < 0.5 and 1 or -1
       local offsets = {}
-      for _ = 1, O.never and 144 or 96 do offsets[#offsets + 1] = swarmPlace(swarm.far, kind, swarm.back) end
+      for _ = 1, O.never and 144 or 96 do offsets[#offsets + 1] = F.swarmPlace(swarm.far, kind, swarm.back) end
       for _, offset in ipairs(offsets) do
-        if clearLine(centre + offset, aimAt, strict) then found[#found + 1] = offset end
+        if F.clearLine(centre + offset, aimAt, strict) then found[#found + 1] = offset end
       end
       if #found >= 6 then
         pool.list, pool.at, pool.owner, pool.blind, pool.column, pool.swarm = found, os.clock(), character, false, false, true
@@ -29441,7 +29454,7 @@ local function start(hub)
     local radius = math.clamp(O.radius, 3, math.min(HOVER_MAX, reach * 0.8))
     local function clear(offsets, params)
       for _, offset in ipairs(offsets) do
-        if clearLine(centre + offset, aimAt, params) then found[#found + 1] = offset end
+        if F.clearLine(centre + offset, aimAt, params) then found[#found + 1] = offset end
       end
     end
     local function scatter(far, least)
@@ -29476,7 +29489,7 @@ local function start(hub)
       for step = 1, 9 do
         local angle = circleAt + step * math.pi * 2 / 9
         local offset = Vector3.new(math.cos(angle) * radius, radius * 0.35 + 2, math.sin(angle) * radius)
-        if clearLine(centre + offset, aimAt, strict) then
+        if F.clearLine(centre + offset, aimAt, strict) then
           found[1], circleAt = offset, angle
           break
         end
@@ -29513,7 +29526,7 @@ local function start(hub)
       -- the target out to it is clear too (one inside a wall has a clear line from itself: a ray
       -- does not see the part it starts in), and it has room for the body.
       local function open(point)
-        if not (clearLine(point, aimAt, strict) and clearLine(aimAt, point, strict)) then return false end
+        if not (F.clearLine(point, aimAt, strict) and F.clearLine(aimAt, point, strict)) then return false end
         for _, way in ipairs(ROOMY) do
           if workspace:Raycast(point, way, strict) then return false end
         end
@@ -29554,7 +29567,7 @@ local function start(hub)
     local now = os.clock()
     local position, look, upright, base
     if mode == "void" then
-      position = waitPoint(dt)
+      position = F.waitPoint(dt)
     elseif mode == "spot" then
       position = pinned.spot
       look = pinned.look
@@ -29567,7 +29580,7 @@ local function start(hub)
         -- One that is falling is led: the body is put where the other will be when the server has
         -- this one there, and goes down with it.
         if pinned.air and fall.at then
-          position = bodyAt(airLead(), now) + Vector3.new(0, AIR_UP, 0)
+          position = F.bodyAt(F.airLead(), now) + Vector3.new(0, AIR_UP, 0)
         else
           position = torso.Position + Vector3.new(0, math.clamp(O.stompUp, STOMP_LOW, STOMP_UP), 0)
         end
@@ -29668,8 +29681,8 @@ local function start(hub)
               end
               for _, far in ipairs(shells) do
                 for try = 1, 240 do
-                  local option = swarmPlace(far, try <= 40 and swarm.kind or "swarm", swarm.back, try <= 24 and ahead or nil)
-                  if weigh(option) and clearLine(centre + option, centre, strict) then
+                  local option = F.swarmPlace(far, try <= 40 and swarm.kind or "swarm", swarm.back, try <= 24 and ahead or nil)
+                  if weigh(option) and F.clearLine(centre + option, centre, strict) then
                     pick, swarm.how = option, "made"
                     break
                   end
@@ -29698,7 +29711,7 @@ local function start(hub)
           if O.jitter and not pinned.fast and not pool.bunker then
             local swung = offset + wobble(now)
             -- (indoors, both ways: a swing into a wall has a clear line out of it)
-            if clearLine(centre + swung, centre, strict) and (not pool.close or clearLine(centre, centre + swung, strict)) then offset = swung end
+            if F.clearLine(centre + swung, centre, strict) and (not pool.close or F.clearLine(centre, centre + swung, strict)) then offset = swung end
           end
           look = centre
         end
@@ -29763,7 +29776,7 @@ local function start(hub)
   end
 
   -- ---------------------------------------------------------------- guns
-  local function selected()
+  F.selected = function()
     local out = {}
     for _, gun in ipairs(GUNS) do
       if table.find(O.guns, gun.name) then out[#out + 1] = gun.name end
@@ -29781,13 +29794,13 @@ local function start(hub)
         if item:IsA("Tool") and not GUN[item.Name] then item.Parent = pack end
       end
     end
-    for _, name in ipairs(selected()) do
-      local tool, held = myTool(name)
+    for _, name in ipairs(F.selected()) do
+      local tool, held = F.myTool(name)
       if tool and not held then tool.Parent = character end
     end
   end
   -- when the last shot a gun has been sent will have fired, and so when it can fire one at once again
-  local function idleAt(name, cooldown)
+  F.idleAt = function(name, cooldown)
     local turn = fired[name]
     if not turn then return -math.huge end
     return turn.at + turn.shots * (cooldown + DH.rate.margin)
@@ -29824,13 +29837,13 @@ local function start(hub)
   local function loadout(character, now)
     local head = O.part == "head"
     local out = {}
-    for _, name in ipairs(selected()) do
+    for _, name in ipairs(F.selected()) do
       local tool = character:FindFirstChild(name)
       if tool and tool:IsA("Tool") and tool:FindFirstChild("Handle") then
         local kind = GUN[name]
         local cooldown = numberOf(tool, "ShootingCooldown", kind.cooldown)
         out[#out + 1] = { name = name, tool = tool, ammo = rounds(name, tool, now), hit = numberOf(tool, "Damage", kind.damage) * (head and HEAD or 1),
-          hits = kind.hits or 1, queue = kind.queue or 0, cooldown = cooldown, range = numberOf(tool, "Range", kind.range), idleAt = idleAt(name, cooldown), strips = kind.strips }
+          hits = kind.hits or 1, queue = kind.queue or 0, cooldown = cooldown, range = numberOf(tool, "Range", kind.range), idleAt = F.idleAt(name, cooldown), strips = kind.strips }
       end
     end
     return out
@@ -29838,13 +29851,13 @@ local function start(hub)
   -- One shot of a gun: a shotgun's is one call a pellet, every pellet at the same point, under one
   -- spread number and the server's own time (ten seconds stale was refused; the number can be anything).
   local function send(gun, origin, hit, part)
-    local remote, handle = mainEvent(), gun.tool:FindFirstChild("Handle")
+    local remote, handle = F.mainEvent(), gun.tool:FindFirstChild("Handle")
     if not (remote and handle) then return false end
     local back = origin - hit
     local normal = back.Magnitude > 0.01 and back.Unit or Vector3.new(0, 1, 0)
     if gun.hits > 1 then
       spread += 1
-      local stamp = serverNow()
+      local stamp = F.serverNow()
       for pellet = 1, gun.hits do
         remote:FireServer("ShootGun", handle, origin, hit, part, normal, stamp, spread, pellet)
       end
@@ -29881,7 +29894,7 @@ local function start(hub)
         local able = 0
         for index = 1, count do
           local mark = nth(index)
-          if (origin - mark).Magnitude <= gun.range and clearLine(origin, mark, strict) then able += 1 end
+          if (origin - mark).Magnitude <= gun.range and F.clearLine(origin, mark, strict) then able += 1 end
           if able >= hits.least then break end
         end
         if able < hits.least then thin[which] = true else any = true end
@@ -29900,7 +29913,7 @@ local function start(hub)
           if sent >= most then break end
           local mark, origin = nth(pair[1]), origins[pair[2]]
           -- (every one looked at: the first is not always the hit the origins were picked for, once a learnt bias moves it)
-          local ok = (origin - mark).Magnitude <= gun.range and clearLine(origin, mark, strict)
+          local ok = (origin - mark).Magnitude <= gun.range and F.clearLine(origin, mark, strict)
           if ok then
             for _ = 1, shots do
               if not send(gun, origin, mark, part) then return false end
@@ -29920,7 +29933,7 @@ local function start(hub)
         if thin and thin[which] then continue end
         -- (the hit itself was looked at when its origins were picked; the places either side of it are looked at here)
         local at = mark
-        local ok = (index == 1 and not hits.every and not hits.flak) or ((origin - mark).Magnitude <= gun.range and clearLine(origin, mark, strict))
+        local ok = (index == 1 and not hits.every and not hits.flak) or ((origin - mark).Magnitude <= gun.range and F.clearLine(origin, mark, strict))
         -- (a place it has been that is inside a wall, or behind one: claimed just out of it on this side.
         -- Seen live, five that hopped about inside walls: 343 shots of flak and not one hit)
         if not ok and O.walls and hits.flak and (origin - mark).Magnitude <= gun.range then
@@ -29961,7 +29974,7 @@ local function start(hub)
     if batch and now <= batch.last + 0.25 then return batch.health, batch.armor, batch.hits end
     pending[character] = nil
     local humanoid = character:FindFirstChildOfClass("Humanoid")
-    return humanoid and humanoid.Health or 0, armorOf(character), {}
+    return humanoid and humanoid.Health or 0, F.armorOf(character), {}
   end
   -- Reloads the emptiest chosen gun that is not full. While one reloads the server lets none fire,
   -- and a reload cancels a shot it is holding, so this is only ever called from the void with nothing
@@ -29969,12 +29982,12 @@ local function start(hub)
   -- `within`: s there are before the guns are wanted (a shield about to drop). A reload that would
   -- still be running then is not begun, unless there is nothing at all to fire without it.
   local reloadTook = {}                         -- per gun: how long its reload was last seen to take
-  local function reloadOne(onlyDry, within)
-    local character, remote = B.character(), mainEvent()
+  F.reloadOne = function(onlyDry, within)
+    local character, remote = B.character(), F.mainEvent()
     if not (character and remote) or holding(os.clock()) then return false end
     local dry = true
     if within then
-      for _, name in ipairs(selected()) do
+      for _, name in ipairs(F.selected()) do
         local tool = character:FindFirstChild(name)
         if tool and tool:IsA("Tool") and numberOf(tool, "Ammo", 0) > 0 then dry = false end
       end
@@ -29988,10 +30001,10 @@ local function start(hub)
     local target = DH.target and DH.target.Parent and DH.target.Character
     if target and DH.stateOf(DH.target) == "up" then
       local humanoid = target:FindFirstChildOfClass("Humanoid")
-      health, armor = math.max(humanoid and humanoid.Health or 100, 50), armorOf(target)
+      health, armor = math.max(humanoid and humanoid.Health or 100, 50), F.armorOf(target)
     end
     local pick, least, best
-    for _, name in ipairs(selected()) do
+    for _, name in ipairs(F.selected()) do
       local tool = character:FindFirstChild(name)
       if tool and tool:IsA("Tool") then
         local ammo, max = numberOf(tool, "Ammo", 0), numberOf(tool, "MaxAmmo", 0)
@@ -30008,12 +30021,12 @@ local function start(hub)
       end
     end
     if not pick then return false end
-    setStatus("reloading... (void)")
+    F.setStatus("reloading... (void)")
     local before, began, seen = numberOf(pick, "Ammo", 0), os.clock(), false
     remote:FireServer("Reload", pick)
     while os.clock() - began < 5 do
       if not hold(0) then return true end
-      local busy = flagOf(effectsOf(B.character()), "Reload")
+      local busy = flagOf(F.effectsOf(B.character()), "Reload")
       seen = seen or busy
       if not busy and (numberOf(pick, "Ammo", 0) > before or (not seen and os.clock() - began > 0.7)) then break end
     end
@@ -30033,7 +30046,7 @@ local function start(hub)
   end
 
   -- ---------------------------------------------------------------- the shop
-  local function priceOf(pad)
+  F.priceOf = function(pad)
     local value = pad:FindFirstChild("Price")
     return value and tonumber(value.Value) or tonumber(string.match(pad.Name, "%$(%d+)")) or math.huge
   end
@@ -30057,7 +30070,7 @@ local function start(hub)
   -- with `covered` (and Shoot from inside walls on), the nearest that has a place inside a wall in
   -- reach of it, if one has (seen live: shot on the one Rifle ammo pad that has none, 0.44 s there).
   -- With Safe shopping, the nearest that nobody is camping comes first (all camped: as before).
-  local function findPad(item, nearTo, covered)
+  F.findPad = function(item, nearTo, covered)
     local ignored = workspace:FindFirstChild("Ignored")
     local shop = ignored and ignored:FindFirstChild("Shop")
     if not shop then return nil end
@@ -30075,12 +30088,12 @@ local function start(hub)
     end
     return clear or safe or best
   end
-  DH.findPad = findPad
+  DH.findPad = F.findPad
   -- One purchase: the body is held over the pad until the server has seen it there, then one click.
   local function buy(pad, label, arrived)
     local head, detector = pad:FindFirstChild("Head"), pad:FindFirstChildOfClass("ClickDetector")
     if not (head and detector) then return false end
-    setStatus("buying: " .. label)
+    F.setStatus("buying: " .. label)
     if not (pinned.mode == "spot" and (pinned.spot - head.Position).Magnitude <= SHOP_REACH) then
       -- (with Shoot from inside walls on, from inside a wall or floor in reach of the pad: a click
       -- counts by distance alone. Seen live against five on 2026-10-15: shot on an ammo pad, 0.44 s there)
@@ -30109,7 +30122,7 @@ local function start(hub)
   function side.buyMany(pad, label, count, enough, any)
     local head, detector = pad:FindFirstChild("Head"), pad:FindFirstChildOfClass("ClickDetector")
     if not (head and detector) then return false end
-    setStatus("buying: " .. label .. " x" .. count)
+    F.setStatus("buying: " .. label .. " x" .. count)
     if not (pinned.mode == "spot" and (pinned.spot - head.Position).Magnitude <= SHOP_REACH) then
       local cover = O.bunker and side.padCover(pad, head)
       pin("spot", head.Position + (cover or Vector3.new(0, 4, 0)))
@@ -30131,7 +30144,7 @@ local function start(hub)
   -- What is missing. A chosen gun not owned is bought whenever; ammo and armor only between kills
   -- (`quiet`), unless a gun has nothing at all left to fire.
   local ARMOR = "[High-Medium Armor]"
-  local function shopping(nearTo, now, quiet)
+  F.shopping = function(nearTo, now, quiet)
     local list = {}
     if type(fireclickdetector) ~= "function" then return list end
     local money = cash()
@@ -30142,30 +30155,30 @@ local function start(hub)
     -- when every gun is dry: one with rounds in it is enough to wait with.)
     local hot = side.shopDanger and side.shopDanger(now) and not side.shielded()
     local allDry = true
-    for _, name in ipairs(selected()) do
-      local tool = myTool(name)
+    for _, name in ipairs(F.selected()) do
+      local tool = F.myTool(name)
       if tool and (numberOf(tool, "Ammo", 0) > 0 or reserve(name) > 0) then allDry = false end
     end
-    for _, name in ipairs(selected()) do
+    for _, name in ipairs(F.selected()) do
       if not (failed[name] and now - failed[name] < 20) then
-        local tool = myTool(name)
+        local tool = F.myTool(name)
         if not tool then
-          local pad = O.autoGuns and findPad(name, nearTo, true)
-          if pad and priceOf(pad) <= money then
-            money -= priceOf(pad)
+          local pad = O.autoGuns and F.findPad(name, nearTo, true)
+          if pad and F.priceOf(pad) <= money then
+            money -= F.priceOf(pad)
             list[#list + 1] = { gun = name, pad = pad }
-          elseif pad then lacking += priceOf(pad) end
+          elseif pad then lacking += F.priceOf(pad) end
         elseif O.autoAmmo then
           local max = numberOf(tool, "MaxAmmo", 0)
           local held = reserve(name)
           -- (topping up between kills is a trip to a pad: not while a bot that comes for the body, or
           -- shoots it, is about. Seen live 2026-11-01: one-tapped buying Rifle ammo. Only when dry then)
           local wanted = (quiet and not hot and held < max) or (held == 0 and numberOf(tool, "Ammo", 0) == 0 and (not hot or allDry))
-          local pad = max > 0 and wanted and findPad(ammoItem(name), nearTo, true)
-          if pad and priceOf(pad) <= money then
-            money -= priceOf(pad)
+          local pad = max > 0 and wanted and F.findPad(ammoItem(name), nearTo, true)
+          if pad and F.priceOf(pad) <= money then
+            money -= F.priceOf(pad)
             list[#list + 1] = { gun = name, pad = pad, goal = max * math.max(O.mags, 1) }
-          elseif pad then lacking += priceOf(pad) end
+          elseif pad then lacking += F.priceOf(pad) end
         end
       end
     end
@@ -30185,40 +30198,40 @@ local function start(hub)
     -- and the trip to the pad is what got the body shot. Seen live 2026-11-01: killed buying armor, twice.
     -- `hot` is worked out above: not while it is down or dead, nor while this body is shielded)
     -- (put off for PRESS.ARMOR_HOLD s at the most: then bought all the same, whoever is about)
-    if me and armorOf(me) < O.armorBelow then side.armorLowAt = side.armorLowAt or now else side.armorLowAt = nil end
+    if me and F.armorOf(me) < O.armorBelow then side.armorLowAt = side.armorLowAt or now else side.armorLowAt = nil end
     if hot and side.armorLowAt and now - side.armorLowAt > side.PRESS.ARMOR_HOLD then hot = false end
-    if O.autoArmor and me and armorOf(me) < O.armorBelow and not (failed[ARMOR] and now - failed[ARMOR] < 6) and not risky and not hot then
-      local pad = findPad(ARMOR, nearTo, true)
-      if pad and priceOf(pad) <= money then table.insert(list, 1, { armor = true, pad = pad })
-      elseif pad then lacking += priceOf(pad) end
+    if O.autoArmor and me and F.armorOf(me) < O.armorBelow and not (failed[ARMOR] and now - failed[ARMOR] < 6) and not risky and not hot then
+      local pad = F.findPad(ARMOR, nearTo, true)
+      if pad and F.priceOf(pad) <= money then table.insert(list, 1, { armor = true, pad = pad })
+      elseif pad then lacking += F.priceOf(pad) end
     end
     -- (the cash round reads this: with nothing to pay for a gun, there is nothing else to do)
     DH.broke = lacking > 0 and lacking or nil
     return list
   end
-  local function goShopping(list)
+  F.goShopping = function(list)
     for _, item in ipairs(list) do
       if not (DH.on and B.alive) then return end
       local name = item.gun
       local ok, what = true, nil
       if item.armor then
         name, what = ARMOR, "armor"
-        local before = armorOf(B.character())
-        ok = buy(item.pad, what, function() return armorOf(B.character()) > before end)
+        local before = F.armorOf(B.character())
+        ok = buy(item.pad, what, function() return F.armorOf(B.character()) > before end)
       elseif item.goal then
         what = GUN[name].label .. " ammo"
         -- every box wanted, clicked at the rate the server takes them, then one wait for the answer
         -- (a box per answer was 0.3 s a box; this is 0.135)
         local per = tonumber(string.match(item.pad.Name, "^(%d+) ")) or 1
         local boxes = math.clamp(math.ceil((item.goal - reserve(name)) / math.max(per, 1)), 1, 12)
-        boxes = math.min(boxes, math.floor(cash() / math.max(priceOf(item.pad), 1)))
+        boxes = math.min(boxes, math.floor(cash() / math.max(F.priceOf(item.pad), 1)))
         if boxes > 0 then
           local before = reserve(name)
           ok = side.buyMany(item.pad, what, boxes, function() return reserve(name) >= before + per * boxes end, function() return reserve(name) > before end)
         end
       else
         what = GUN[name].label
-        ok = buy(item.pad, what, function() return myTool(name) ~= nil end)
+        ok = buy(item.pad, what, function() return F.myTool(name) ~= nil end)
       end
       if not ok and DH.on then
         failed[name] = os.clock()
@@ -30236,7 +30249,7 @@ local function start(hub)
   side.padMiss = setmetatable({}, { __mode = "k" })   -- per player: waits in a row it was not caught at (see the pad's end)
   function side.armorCheck(player, character, now)
     if O.padTrap then side.padHome() end                 -- (keeps the void to its side of the map from the start)
-    local armor = armorOf(character)
+    local armor = F.armorOf(character)
     local was = side.armorWas[player]
     side.armorWas[player] = { character, armor }
     if was and was[1] == character and armor < was[2] - 15 and armor < DH.PAD.BELOW and downAt[character] == nil
@@ -30258,7 +30271,7 @@ local function start(hub)
   -- what is read off a body this moment, with nothing counted as on its way
   function side.observed(character)
     local humanoid = character:FindFirstChildOfClass("Humanoid")
-    return humanoid and humanoid.Health or 0, armorOf(character), {}
+    return humanoid and humanoid.Health or 0, F.armorOf(character), {}
   end
   -- is that where someone stands to buy armor? (within a few studs of 4 over a pad's head)
   function side.atPad(position)
@@ -30308,7 +30321,7 @@ local function start(hub)
   -- (`strict` as refreshPool leaves it: the body, the target and the game's Ignored are not in the way)
   function side.underFloor(at, character)
     if typeof(at) ~= "Vector3" then return false end
-    if character then ignoring(character) end
+    if character then F.ignoring(character) end
     if not workspace:Raycast(at, Vector3.new(0, DH.K.FLOOR_ROOF, 0), strict) then return false end
     return workspace:Raycast(at, Vector3.new(0, -DH.K.FLOOR_OPEN, 0), strict) == nil
   end
@@ -30326,7 +30339,7 @@ local function start(hub)
     local at = home and home.Position
     if not at then return nil end
     if not (side.padPick and side.padPickFrom and (side.padPickFrom - at).Magnitude < 300 and side.padPick.Parent) then
-      side.padPick, side.padPickFrom = findPad(ARMOR, at, false), at
+      side.padPick, side.padPickFrom = F.findPad(ARMOR, at, false), at
       DH.padSide = nil
       local head = side.padPick and side.padPick:FindFirstChild("Head")
       local shop = workspace:FindFirstChild("Ignored") and workspace.Ignored:FindFirstChild("Shop")
@@ -30347,10 +30360,10 @@ local function start(hub)
   function side.padWatch(player, character, now)
     local from = side.padFrom[player]
     if not from or now - from > DH.PAD.WATCH or now < (side.padRest[player] or 0) then return nil end
-    if armorOf(character) >= DH.PAD.BELOW then side.padFrom[player] = nil; return nil end
+    if F.armorOf(character) >= DH.PAD.BELOW then side.padFrom[player] = nil; return nil end
     local last = trail[#trail]
     local pad
-    if last and last[3] ~= "void" and now - last[1] < 0.4 then pad = findPad(ARMOR, last[2], false) end
+    if last and last[3] ~= "void" and now - last[1] < 0.4 then pad = F.findPad(ARMOR, last[2], false) end
     pad = pad or side.padHome()
     local head = pad and pad:FindFirstChild("Head")
     if not head then return nil end
@@ -30361,7 +30374,7 @@ local function start(hub)
   -- ever made). So: inside a wall that sees it, whose own line in is blocked; else the farthest
   -- place with a clear line both ways, out to OUT (in the shop with it, a door, the street).
   function side.padPlace(me, spot, reach)
-    ignoring(me)
+    F.ignoring(me)
     local inside = side.bunker(me, spot, spot, math.min(reach, BUNKER_LOOK))
     if #inside > 0 then return spot + inside[math.random(#inside)] end
     local best, bestFar
@@ -30369,7 +30382,7 @@ local function start(hub)
       local yaw = math.random() * math.pi * 2
       local far = 8 + math.random() * (math.min(DH.PAD.OUT, reach - 4) - 8)
       local at = spot + Vector3.new(math.cos(yaw) * far, -1 + math.random() * 10, math.sin(yaw) * far)
-      if (not bestFar or far > bestFar) and clearLine(at, spot, strict) and clearLine(spot, at, strict) then best, bestFar = at, far end
+      if (not bestFar or far > bestFar) and F.clearLine(at, spot, strict) and F.clearLine(spot, at, strict) then best, bestFar = at, far end
     end
     return best
   end
@@ -30390,7 +30403,7 @@ local function start(hub)
     if DH.who and DH.who.clear then DH.who.clear() end
     onTargets:fire()
   end
-  local function shieldLeft(character, now)
+  F.shieldLeft = function(character, now)
     local since = shieldAt[character]
     if not since then since = now; shieldAt[character] = now end
     return SHIELD - (now - since)
@@ -30401,8 +30414,8 @@ local function start(hub)
   -- at, and when the wait for it runs from.
   function side.padShield(player, character, now)
     local torso = torsoOf(character)
-    if not (torso and offMap(torso.Position)) or armorOf(character) >= DH.PAD.BELOW then return nil end
-    if shieldLeft(character, now) > DH.PAD.EARLY or now < (side.padRest[player] or 0) then return nil end
+    if not (torso and F.offMap(torso.Position)) or F.armorOf(character) >= DH.PAD.BELOW then return nil end
+    if F.shieldLeft(character, now) > DH.PAD.EARLY or now < (side.padRest[player] or 0) then return nil end
     local pad = side.padHome()
     local head = pad and pad:FindFirstChild("Head")
     if not head then return nil end
@@ -30416,7 +30429,7 @@ local function start(hub)
     if not DH.on then return end
     local now = os.clock()
     for _, player in ipairs(Players:GetPlayers()) do
-      if player ~= LP and wanted(player, now) then
+      if player ~= LP and F.wanted(player, now) then
         local character = player.Character
         if character and shieldAt[character] == nil and character:FindFirstChildOfClass("ForceField") then shieldAt[character] = now end
       end
@@ -30425,7 +30438,7 @@ local function start(hub)
   -- How fast a target has lately been going: the fastest over any tenth of a second in the last
   -- third of one. What is seen of it is a fifth of a second old, so one seen to have only just
   -- stopped may be off again, and one seen moving at all in that time is taken to be moving.
-  local function paceOf(track)
+  F.paceOf = function(track)
     local newest = track[#track]
     if not newest then return 0 end
     local most = 0
@@ -30446,10 +30459,10 @@ local function start(hub)
   -- where every marked player has been seen, a frame at a time
   local function watch(now)
     for player in pairs(tracks) do
-      if player.Parent == nil or not wanted(player, now) then tracks[player], haunts[player], flaks[player], stays[player] = nil, nil, nil, nil end
+      if player.Parent == nil or not F.wanted(player, now) then tracks[player], haunts[player], flaks[player], stays[player] = nil, nil, nil, nil end
     end
     for _, player in ipairs(Players:GetPlayers()) do
-      if player ~= LP and wanted(player, now) then
+      if player ~= LP and F.wanted(player, now) then
         local character = player.Character
         local torso = character and character.Parent and torsoOf(character)
         local track = tracks[player]
@@ -30460,15 +30473,15 @@ local function start(hub)
           local humanoid = character:FindFirstChildOfClass("Humanoid")
           local floored = humanoid ~= nil and humanoid.Health <= FLOOR and humanoid.Health > 0
           if downAt[character] == nil then
-            if floored or flagOf(effectsOf(character), "K.O") then
-              downAt[character], pace[character] = now, paceOf(track)
+            if floored or flagOf(F.effectsOf(character), "K.O") then
+              downAt[character], pace[character] = now, F.paceOf(track)
               onKnocked:fire(player)
             end
-          elseif not floored and not flagOf(effectsOf(character), "K.O") then
+          elseif not floored and not flagOf(F.effectsOf(character), "K.O") then
             downAt[character], pace[character] = nil, nil             -- up again
           end
           -- (dead within a moment of the knock, and not by a stomp of ours: it reset itself)
-          if downAt[character] and not side.resetSeen[character] and humanoid and (humanoid.Health <= 0 or flagOf(effectsOf(character), "Dead")) then
+          if downAt[character] and not side.resetSeen[character] and humanoid and (humanoid.Health <= 0 or flagOf(F.effectsOf(character), "Dead")) then
             side.resetSeen[character] = true
             if now - downAt[character] < side.RESET_WAIT and lastStomp < downAt[character] then side.resets[player] = (side.resets[player] or 0) + 1 end
           end
@@ -30522,7 +30535,7 @@ local function start(hub)
           -- that is a showing and not a return. (Not a respawn: that comes out shielded.)
           local den = dens[player]
           if not den then den = { list = {}, fresh = {}, showings = 0 }; dens[player] = den end
-          if offMap(torso.Position) then
+          if F.offMap(torso.Position) then
             -- gone again inside DEN_SPAN: that was a showing, and where it went in it is kept
             if den.at and not den.mine then
               for _, sample in ipairs(den.fresh) do den.list[#den.list + 1] = sample end
@@ -30622,7 +30635,7 @@ local function start(hub)
   -- and the lines down to it from the room it will swarm in are clear. Home itself, LURE_HIGH up,
   -- when none of ten tried is.
   local FIVE = { Vector3.new(1, 0, 0), Vector3.new(-1, 0, 0), Vector3.new(0, 0, 1), Vector3.new(0, 0, -1), Vector3.new(0, 1, 0) }
-  local function lurePlace(me)
+  F.lurePlace = function(me)
     local plain = home.Position + Vector3.new(0, LURE_HIGH, 0)
     if DH.tune.roam <= 0 then return plain end
     roam.FilterDescendantsInstances = { me, folder }
@@ -30646,7 +30659,7 @@ local function start(hub)
     end
     return plain
   end
-  DH.lurePlace = lurePlace
+  DH.lurePlace = F.lurePlace
   -- The places to claim at when the body has shown itself. A striker that goes for the body is
   -- over the place it saw the body at, and what it sees is a fifth of a second old: so right over
   -- the spot the body showed at, then over each place the body has been since, newest first (one it
@@ -30654,7 +30667,7 @@ local function start(hub)
   -- places that cover the most of where this striker has been seen to come before.
   -- (Not measured: whether the places it left less than a fifth of a second ago are ever right.
   -- What was run live claimed at them too.)
-  local function lureMarks(player, spot, most, now, cover)
+  F.lureMarks = function(player, spot, most, now, cover)
     local over = Vector3.new(0, 4, 0)
     local marks = { spot + over }
     local function add(mark)
@@ -30691,7 +30704,7 @@ local function start(hub)
   end
   -- where this striker has been seen to come to round a spot, as places that cover the most of it;
   -- until enough has been seen of it, where this hub's own swarm would be
-  local function lureCover(player, spot)
+  F.lureCover = function(player, spot)
     local seen = arrivals[player] or {}
     local memory = {}
     for index, offset in ipairs(seen) do memory[index] = { -math.huge, spot + offset } end
@@ -30701,7 +30714,7 @@ local function start(hub)
     end
     return out
   end
-  DH.lureMarks = lureMarks
+  DH.lureMarks = F.lureMarks
   -- The room a hider keeps to when it shows itself, and the places a shot is claimed at through
   -- it: worked out once a showing, from where it was in the showings before (once it had left the
   -- place it came out at), as places on the map and as offsets from where it came out each time,
@@ -30710,7 +30723,7 @@ local function start(hub)
   -- been seen: the can over where it came out, as this hub's own lure makes it. An upright can about
   -- it all, and a grid through it: every other layer half a step across, so the gaps of one lie over
   -- the places of the next; a claim takes a share of it at a time, in turn.
-  local function denRoom(player, now)
+  F.denRoom = function(player, now)
     local den = dens[player]
     if not (den and den.at) or den.mine or den.gone or den.shop or now - den.at > AMBUSH_SPAN then return nil end
     if den.roomAt == den.at then return den.room end
@@ -30772,7 +30785,7 @@ local function start(hub)
   -- and the places that cover where this body has been seen beside its spots before, as its lure
   -- picks them (`lureCover`: kept the same way, `side.seen`). Its claims over its own places are
   -- kept out of by POUNCE_OFF.
-  local function pounceDanger(player, spot)
+  F.pounceDanger = function(player, spot)
     local out = { spot + Vector3.new(0, 4, 0) }
     for _, offset in ipairs(LURE_BLIND) do out[#out + 1] = spot + offset end
     local seen = side.seen[player]
@@ -30783,10 +30796,10 @@ local function start(hub)
     end
     return out
   end
-  DH.pounceDanger, DH.pounceSeen, DH.side = pounceDanger, side.seen, side
-  DH.denRoom = denRoom
+  DH.pounceDanger, DH.pounceSeen, DH.side = F.pounceDanger, side.seen, side
+  DH.denRoom = F.denRoom
   -- the places to claim at for one that keeps to a region: picked afresh a twentieth of a second at most
-  local function flakMarks(player, haunt, now)
+  F.flakMarks = function(player, haunt, now)
     return side.flakOf(player, haunt, now)
   end
   function side.flakOf(player, haunt, now)
@@ -30829,8 +30842,8 @@ local function start(hub)
     local armed = tool ~= nil and tool:FindFirstChild("Ammo") ~= nil
     local out = armed and 0.25 or 0
     local stamp = character:GetAttribute("LastGunShotAt")
-    if type(stamp) == "number" and serverNow() - stamp < 2 then out += 0.3 end
-    local effects = effectsOf(character)
+    if type(stamp) == "number" and F.serverNow() - stamp < 2 then out += 0.3 end
+    local effects = F.effectsOf(character)
     local mouse = effects and effects:FindFirstChild("MousePos")
     if armed and mouse and typeof(mouse.Value) == "Vector3" then
       local mine, copy = B.root(), ghost.root
@@ -30914,7 +30927,7 @@ local function start(hub)
     local velocity = torso.AssemblyLinearVelocity
     -- (its own body, this one and what is drawn here left out of the rays: not the target's filter, which may be someone else's)
     roam.FilterDescendantsInstances = { character, B.character(), folder }
-    if velocity.Y < -REST_FALL or clearLine(torso.Position, torso.Position - Vector3.new(0, AIR_CLEAR, 0), roam) then
+    if velocity.Y < -REST_FALL or F.clearLine(torso.Position, torso.Position - Vector3.new(0, AIR_CLEAR, 0), roam) then
       if not (velocity.Y > -AIR_MOST and Vector3.new(velocity.X, 0, velocity.Z).Magnitude <= AIR_SIDE) then
         local ground = workspace:Raycast(torso.Position, Vector3.new(0, -2000, 0), roam)
         local fall = ground and (torso.Position.Y - ground.Position.Y) or 0
@@ -30924,20 +30937,20 @@ local function start(hub)
     end
     return wait
   end
-  local function choose(now)
+  F.choose = function(now)
     for _, player in ipairs(Players:GetPlayers()) do
-      if player ~= LP and wanted(player, now) and DH.stateOf(player) == "down" then
-        local carrier = carrierOf(player.Character)
+      if player ~= LP and F.wanted(player, now) and DH.stateOf(player) == "down" then
+        local carrier = F.carrierOf(player.Character)
         if carrier and carrier ~= LP then hunted[carrier.UserId] = now end
       end
     end
     local best, bestState, bestScore
     for _, player in ipairs(Players:GetPlayers()) do
-      if player ~= LP and wanted(player, now) then
+      if player ~= LP and F.wanted(player, now) then
         local state = DH.stateOf(player)
         local score = 0
         if state == "down" then
-          local _, carried = carrierOf(player.Character)
+          local _, carried = F.carrierOf(player.Character)
           score = (carried and 1) or (O.stomp and 30) or 5
           -- (one that will not be ready for its stomp for a while yet: anyone who can be shot goes
           -- first, and it is stomped when it is ready. In a crowd that is a knock for every wait.)
@@ -30952,7 +30965,7 @@ local function start(hub)
             if not DH.sure(coming, health, armor) then score = 16 end
           end
         elseif state == "up" then
-          local seen = DH.resolve(tracks[player], now, leadNow())
+          local seen = DH.resolve(tracks[player], now, F.leadNow())
           score = (seen.present and seen.age >= O.seen) and 20 or 14
           -- Of those that can be shot now, the one the guns in hand knock soonest, and of two as
           -- quick, the weaker: every second spent on one is a second the others have. (Under the
@@ -30961,10 +30974,10 @@ local function start(hub)
           -- (nothing had a line to it a moment ago: the others first, and it again in a while)
           local blind = side.blind[player]
           if blind and now - blind < BLIND_FOR then score = 12 end
-          local load = loadOf(player.Character)
+          local load = F.loadOf(player.Character)
           local owner = load and Players:GetPlayerFromCharacter(load)
-          if owner and wanted(owner, now) then score = 27 end
-        elseif state == "shield" then score = 10 - math.clamp(shieldLeft(player.Character, now), 0, SHIELD) end
+          if owner and F.wanted(owner, now) then score = 27 end
+        elseif state == "shield" then score = 10 - math.clamp(F.shieldLeft(player.Character, now), 0, SHIELD) end
         -- (the one a stay has been begun at is kept: not one that was only looked at first)
         if O.stick and player == DH.target and (state == "up" or state == "down") and visit ~= nil and visit.player == player then score += 5 end
         if not bestScore or score > bestScore then best, bestState, bestScore = player, state, score end
@@ -30977,14 +30990,14 @@ local function start(hub)
   function side.lineupText(now)
     local rows = {}
     for _, player in ipairs(Players:GetPlayers()) do
-      if player ~= LP and wanted(player, now) then
+      if player ~= LP and F.wanted(player, now) then
         local state = DH.stateOf(player)
         local character = player.Character
         local humanoid = character and character:FindFirstChildOfClass("Humanoid")
         local order = (player == DH.target and 100) or (state == "down" and 60) or (state == "up" and 40 + rank(player, now))
-          or (state == "shield" and character and 20 - math.clamp(shieldLeft(character, now), 0, SHIELD)) or 0
+          or (state == "shield" and character and 20 - math.clamp(F.shieldLeft(character, now), 0, SHIELD)) or 0
         rows[#rows + 1] = { order, string.format("%s %-18s %-8s %3d hp +%-3d  threat %.1f", player == DH.target and ">" or " ", string.sub(player.Name, 1, 18), side.LINEUP[state] or state,
-          humanoid and math.floor(humanoid.Health + 0.5) or 0, character and armorOf(character) or 0, side.threat(player, now)) }
+          humanoid and math.floor(humanoid.Health + 0.5) or 0, character and F.armorOf(character) or 0, side.threat(player, now)) }
       end
     end
     table.sort(rows, function(a, b) return a[1] > b[1] end)
@@ -31015,13 +31028,13 @@ local function start(hub)
   -- BodyEffects.LastDamager). (Asked for 2026-11-01 night: with one count for everyone, a new one started from where
   -- the last had left off.) DH.kills and DH.deaths are still everyone's together.
   DH.scores = {}
-  local function scoreOf(userId, name)
+  F.scoreOf = function(userId, name)
     local score = DH.scores[userId]
     if not score then score = { kills = 0, deaths = 0, name = name }; DH.scores[userId] = score end
     if name then score.name = name end
     return score
   end
-  DH.scoreOf = scoreOf
+  DH.scoreOf = F.scoreOf
   -- the scores of the ones being hunted and of the ones fought most, three at the most: "name 3-1, name 0-2"
   function DH.scoreLine()
     local rows = {}
@@ -31039,7 +31052,7 @@ local function start(hub)
     end
     return table.concat(out, ", ")
   end
-  local function tally(now)
+  F.tally = function(now)
     for _, player in ipairs(Players:GetPlayers()) do
       local character = player.Character
       -- (one knocked far off the map falls out of the world, which takes it five seconds and more: that is a kill too)
@@ -31048,7 +31061,7 @@ local function start(hub)
         counted[character] = true
         killedAt[player.UserId] = now
         DH.kills += 1
-        local score = scoreOf(player.UserId, player.Name)
+        local score = F.scoreOf(player.UserId, player.Name)
         score.kills += 1
         local tapped = DH.fx and DH.fx.tappedOnce and DH.fx.tappedOnce[character]
         feed(string.format("KILL  %s  [%d / %d]%s", player.Name, score.kills, score.deaths, tapped and "  ONE TAP" or ""))
@@ -31073,12 +31086,12 @@ local function start(hub)
     pin("void")
   end
   -- how long the server's answer to a shot takes to get back here: guessed from the ping until one has been timed
-  local function answerTime() return DH.answer or (ping() * 2 + 0.05) end
+  F.answerTime = function() return DH.answer or (ping() * 2 + 0.05) end
   -- A try is a gun's whole turn: its first shot and the ones the server will hold behind it, all sent
   -- together, so the held ones are in before anything can change. The next try waits for the answer
   -- to the last, so that a turn is not taken twice; where answers are slow (a far server) tries
   -- overlap instead, but never by more shots than the server holds: any on top of that it throws away.
-  local function retryGap(stay)
+  F.retryGap = function(stay)
     -- (a lure has a third of a second: a slow gun's turn cannot be taken twice in that, so it is tried for again at once)
     if stay.lure and stay.cooldown >= 0.3 then return RETRY * 2 end
     -- (so has a shot into the room of one that is showing itself; what the server holds of a turn it throws the rest of away)
@@ -31087,12 +31100,12 @@ local function start(hub)
     -- could land; but never more calls a second than PRESS.RATE: 800 a second for 10 s was measured not to
     -- slow how the body is drawn elsewhere, and a shotgun's rings at the full budget would be about 1,700)
     if stay.press then return math.max(side.PRESS.RETRY, (stay.calls or 0) / side.PRESS.RATE) end
-    local answer = answerTime() + 0.02
+    local answer = F.answerTime() + 0.02
     return math.max(RETRY, math.min(answer, 0.08), answer * stay.shots / math.max(math.min(1 + stay.queue, stay.before), 1))
   end
   -- One try. Sent when the last one has had its chance; after TRIES the place is given up.
-  local function attempt(stay, gun, shots, origins, hits, part, now, health, armor)
-    if stay.tried and now - stay.triedAt < retryGap(stay) then return end
+  F.attempt = function(stay, gun, shots, origins, hits, part, now, health, armor)
+    if stay.tried and now - stay.triedAt < F.retryGap(stay) then return end
     -- (a lure's own window says when it is over: with TRIES it gave up 0.6 to 1.1 s in, before the longer window for
     -- one that comes to it was out, and long before a held shot behind one that hit it was due)
     if (stay.tries or 0) >= ((stay.press or stay.lure) and side.PRESS.TRIES or TRIES) then
@@ -31161,7 +31174,7 @@ local function start(hub)
     end
     local clear = "n/a"
     if gapFrom then
-      local ok, line = pcall(clearLine, gapFrom, gapTo, strict)
+      local ok, line = pcall(F.clearLine, gapFrom, gapTo, strict)
       clear = ok and (line and "yes" or "NO (something solid in the way)") or "error"
     end
     local mine = B.character() and B.character():FindFirstChild("HumanoidRootPart")
@@ -31184,7 +31197,7 @@ local function start(hub)
   -- the stamp it leaves on the character (its own clock), or failing that worked back from the ping.
   -- Whatever has happened to the target since, what it took is put on the books here: which gun is
   -- busy until when, what it still holds, and what is on its way to the body it was sent at.
-  local function settleStay(stay, now)
+  F.settleStay = function(stay, now)
     if not (stay and stay.tried and not stay.proved and stay.tool and stay.tool.Parent) then return false end
     local gone = stay.before - numberOf(stay.tool, "Ammo", 0)
     if gone <= 0 then return false end
@@ -31192,7 +31205,7 @@ local function start(hub)
     local stamp, gun = me and me:GetAttribute("LastGunShotAt"), me and me:GetAttribute("LastFiredGun")
     local step = stay.cooldown + DH.rate.margin
     local at
-    if type(stamp) == "number" and gun == stay.gun then at = now - (serverNow() - stamp) - (gone - 1) * stay.cooldown end
+    if type(stamp) == "number" and gun == stay.gun then at = now - (F.serverNow() - stamp) - (gone - 1) * stay.cooldown end
     if not at or at > now or at < stay.sends[1] - 0.05 then at = math.max(stay.sends[1], stay.triedAt - ping()) end
     -- which try that was: the last one sent before it fired; it and every one after reached a good place
     local first, tries = stay.sends[1], 0
@@ -31207,7 +31220,7 @@ local function start(hub)
     -- How long the server needed to have the body here. Only a try made as soon as the last timing
     -- allowed says anything about that: one made after waiting for something else (a shield, a gun
     -- cooling down) would have been taken whatever the server needed.
-    local arrived = now - settledFor(now)
+    local arrived = now - F.settledFor(now)
     if not stay.bait and not stay.flak and not stay.carried and stay.sends[1] - arrived <= lag() + 0.02 then
       if first > stay.sends[1] + 1e-6 then
         -- (a try can be refused for other reasons, a target that moved for one: so no single stay
@@ -31250,7 +31263,7 @@ local function start(hub)
   end
   local function settle(now)
     if limbo then
-      if settleStay(limbo, now) then
+      if F.settleStay(limbo, now) then
         -- answered after its target had dropped under it: the body has not moved, so the place over it is proven too
         if visit and visit.after == limbo and hopAt <= limbo.sends[#limbo.sends] then visit.proved, visit.provedAt = true, now end
         limbo = nil
@@ -31258,10 +31271,10 @@ local function start(hub)
         limbo = nil
       end
     end
-    settleStay(visit, now)
+    F.settleStay(visit, now)
   end
   -- A gun's turn, sent from a place already proven: all of it at once, the first to fire and the rest to be held.
-  local function volley(gun, shots, origins, hits, part, now, character, health, armor)
+  F.volley = function(gun, shots, origins, hits, part, now, character, health, armor)
     local rounds = numberOf(gun.tool, "Ammo", 0)
     if not claim(gun, shots, origins, hits, part) then return false end
     DH.volleys += 1
@@ -31276,7 +31289,7 @@ local function start(hub)
     return true
   end
   -- the reach of the shortest chosen gun that can fire: the body has to be inside it
-  local function reachOf(guns)
+  F.reachOf = function(guns)
     local reach = math.huge
     for _, gun in ipairs(guns) do
       if gun.ammo > 0 then reach = math.min(reach, gun.range) end
@@ -31315,7 +31328,7 @@ local function start(hub)
     return math.clamp((HIT_SLACK - 6) / speed - lag(), 0, O.salvoWait)
   end
   function side.cross(me, now, current)
-    if not O.cross or settledFor(now) < lag() + 0.08 or flagOf(effectsOf(me), "Reload") then return false end
+    if not O.cross or F.settledFor(now) < lag() + 0.08 or flagOf(F.effectsOf(me), "Reload") then return false end
     -- (not while a try is in the air: the server may take it at any moment, and a shot of another gun
     -- inside a tenth of a second of it is lost. Found by the spec: a Drum try taken 0.04 s before a crossing.)
     if limbo or (visit and visit.tried and not visit.proved) then return false end
@@ -31327,7 +31340,7 @@ local function start(hub)
     for _, item in ipairs(side.crossings) do crossing[item.gun] = true end
     local near = {}
     for _, player in ipairs(Players:GetPlayers()) do
-      if player ~= LP and player ~= current and wanted(player, now) and DH.stateOf(player) == "up" then
+      if player ~= LP and player ~= current and F.wanted(player, now) and DH.stateOf(player) == "up" then
         local torso = torsoOf(player.Character)
         if torso then near[#near + 1] = { player, (torso.Position - root.Position).Magnitude } end
       end
@@ -31341,7 +31354,7 @@ local function start(hub)
     for index = 1, math.min(#near, 6) do
       local player = near[index][1]
       local character = player.Character
-      local seen = DH.resolve(tracks[player], now, leadNow())
+      local seen = DH.resolve(tracks[player], now, F.leadNow())
       local fast = seen.present and seen.kind == "moving" and seen.velocity.Magnitude > FOLLOW
       if seen.present and seen.age >= O.seen and seen.kind ~= "jitter" and not fast and not DH.shifty(stays[player], now) then
         local aim = (O.part == "head" and character:FindFirstChild("Head")) or torsoOf(character)
@@ -31370,7 +31383,7 @@ local function start(hub)
               local hits = table.clone(coming)
               if at then hits[#hits + 1] = { at, gun.hit, gun.hits, gun.strips } end
               if at and DH.knockAt(hits, health, armor) < math.huge then
-                ignoring(character)
+                F.ignoring(character)
                 local origins, ripe = muzzles(handle, now, hit, gun.range)
                 if ripe and #origins > 0 then
                   local before = numberOf(gun.tool, "Ammo", 0)
@@ -31421,7 +31434,7 @@ local function start(hub)
       if left and left < crossing.before then
         DH.crossTaken += 1
         table.remove(side.crossings, index)
-      elseif not left or now - math.max(crossing.at, crossing.due) > answerTime() + 0.15 then
+      elseif not left or now - math.max(crossing.at, crossing.due) > F.answerTime() + 0.15 then
         local turn = fired[crossing.gun]
         if turn and turn.at == crossing.turnAt then
           if crossing.held then turn.shots = math.max(turn.shots - 1, 1) else fired[crossing.gun] = nil end
@@ -31440,7 +31453,7 @@ local function start(hub)
   local chased = {}                             -- per player: frames running it was seen at the body's trail, and when last
   local readAt = setmetatable({}, { __mode = "k" })   -- per player: when it was last where it could be read to be
   local huntedAt = setmetatable({}, { __mode = "k" })  -- per player: when it was last looked at to be shot
-  local function atTrail(player, now)
+  F.atTrail = function(player, now)
     if pinned.mode ~= "void" then return false end
     -- in the far void anything near is a follower; in a cloud round the target only one right on the body's heels is
     local near = O.wait == "void" and CHASE or 30
@@ -31456,15 +31469,15 @@ local function start(hub)
     end
     return false
   end
-  local function chasing(player, now)
+  F.chasing = function(player, now)
     local seen = chased[player]
     if not seen then seen = {}; chased[player] = seen end
     while seen[1] and now - seen[1] > CHASE_SPAN do table.remove(seen, 1) end
-    if not atTrail(player, now) then return false end
+    if not F.atTrail(player, now) then return false end
     seen[#seen + 1] = now
     return #seen >= CHASE_SEEN and now - seen[1] >= CHASE_LEAST
   end
-  DH.chasing = chasing
+  DH.chasing = F.chasing
   -- Press (2026-11-01): not only ever waiting for a chance. One that hides off the map and keeps
   -- coming back to the same spot (this hub's own Void spam does: home for Spam at, the void for Spam
   -- void, over and over; a habit of its own does too) is never still long enough to be read, and
@@ -31734,7 +31747,7 @@ local function start(hub)
     for index = #(track or {}), 1, -1 do
       local row = track[index]
       if now - row[1] > 0.2 then break end
-      if not offMap(row[2]) and (row[2] - centre).Magnitude > K.CAMP_TIGHT * 3 then elsewhere += 1 end
+      if not F.offMap(row[2]) and (row[2] - centre).Magnitude > K.CAMP_TIGHT * 3 then elsewhere += 1 end
     end
     if elsewhere >= 3 then side.campAway[player] = now end
     if side.campAway[player] and now - side.campAway[player] < K.CAMP_AWAY then return nil end
@@ -32027,7 +32040,7 @@ local function start(hub)
     if hunting and now - hunting < side.PRESS.HUNTS and not follower then return false end
     local character = player.Character
     local stamp = character and character:GetAttribute("LastGunShotAt")
-    if type(stamp) == "number" and serverNow() - stamp < side.PRESS.HOT then return false end
+    if type(stamp) == "number" and F.serverNow() - stamp < side.PRESS.HOT then return false end
     return true
   end
   -- How far the gun in its hand reaches (the one it holds is seen): an unknown gun as far as most do,
@@ -32162,14 +32175,14 @@ local function start(hub)
     if not (last and last.player == player) then return end
     if now - last.at > side.PRESS.LATE then side.pressLast = nil; return end
     local humanoid = me and me:FindFirstChildOfClass("Humanoid")
-    if (humanoid and humanoid.Health or 0) + armorOf(me) < last.life - 0.5 then side.pressBurn(player, now) end
+    if (humanoid and humanoid.Health or 0) + F.armorOf(me) < last.life - 0.5 then side.pressBurn(player, now) end
   end
   -- One frame of shooting at a target that is up (or about to be: its shield is running out).
   local function strike(player, state, me, now)
     local character = player.Character
     local torso = torsoOf(character)
     local aim = (O.part == "head" and character:FindFirstChild("Head")) or torso
-    local seen = DH.resolve(tracks[player], now, leadNow())
+    local seen = DH.resolve(tracks[player], now, F.leadNow())
     side.pressAfter(player, me, now)
     -- (the pad trap, as it is this frame: the sniper stands down only for one that will really wait at a pad)
     side.padOn = O.padTrap and not side.pressDanger(now)
@@ -32283,7 +32296,7 @@ local function start(hub)
       end
     end
     if O.ambush and state == "up" and not counterAt and not (seen.haunt and seen.haunt.snipe) and not (visit and (visit.lure or visit.bait)) then
-      local room = denRoom(player, now)
+      local room = F.denRoom(player, now)
       -- (one stay a showing: if that place gives nothing, the next showing gets another)
       if room and not (visit and visit.den) and dens[player].spentAt == room.since then room = nil end
       -- (none at one that keeps a ring's way off wherever it has the body, side.ringOf: where it shows is the ring about
@@ -32407,20 +32420,20 @@ local function start(hub)
       -- of a second old, and the server wants the hit within 22 studs of where it has it
       -- A follower is where the body was a moment ago, not where it will stay: what is seen of it
       -- holding still is already out of date, so for a few seconds it is only ever baited.
-      if chasing(player, now) then followers[player] = now end
+      if F.chasing(player, now) then followers[player] = now end
       local follows = followers[player] ~= nil and now - followers[player] < 3
       if side.padNow and side.padCan(guns, character, now, every) then
-        local from = side.padPlace(me, side.padNow, reachOf(guns))
+        local from = side.padPlace(me, side.padNow, F.reachOf(guns))
         if from then
           local humanoid = me:FindFirstChildOfClass("Humanoid")
           visit = { kind = "strike", player = player, character = character, began = now, done = {}, pad = side.padNow, from = from,
             -- (from when it was first waited for: padWatch's own answer, or padShield's for one still shielded, which padWatch
             -- may no longer give. Live 2026-11-01: `select(2, padWatch(...))` was nil there, and every stay at a pad for a
             -- shielded target threw)
-            upto = (side.padFrom[player] or now) + DH.PAD.WATCH, life = (humanoid and humanoid.Health or 0) + armorOf(me) }
+            upto = (side.padFrom[player] or now) + DH.PAD.WATCH, life = (humanoid and humanoid.Health or 0) + F.armorOf(me) }
           DH.pads += 1
           pin("spot", from)
-          setStatus("waiting at the pad: " .. name)
+          F.setStatus("waiting at the pad: " .. name)
           return
         end
       end
@@ -32432,7 +32445,7 @@ local function start(hub)
         if state == "up" and O.bait and not O.lure and home and now - baitAt >= baitRest and follows and #DH.plan(guns, clock(now), health, armor, now, every, coming) > 0 then
           visit = { kind = "strike", player = player, character = character, began = now, done = {}, bait = home.Position }
           pin("spot", visit.bait)
-          setStatus("baiting: " .. name)
+          F.setStatus("baiting: " .. name)
           return
         end
         -- One that hides far off and only comes out to strike what it sees standing: it is shown
@@ -32458,9 +32471,9 @@ local function start(hub)
         end
         if state == "up" and O.lure and home and now >= lureAt and now - readAt[player] > (lureIdle[player] == nil and LURE_FIRST or LURE_AFTER) and not hush
           and (away.Y > LURE_DEEP or away.Y < -LURE_UNDER or Vector3.new(away.X, 0, away.Z).Magnitude > LURE_FAR)
-          and not flagOf(effectsOf(me), "Reload") and #DH.plan(guns, clock(now), health, armor, now, every, coming) > 0 then
-          local spot = lurePlace(me)
-          local top = math.clamp(reachOf(guns) - 8, LURE_LOW + 40, LURE_TOP)
+          and not flagOf(F.effectsOf(me), "Reload") and #DH.plan(guns, clock(now), health, armor, now, every, coming) > 0 then
+          local spot = F.lurePlace(me)
+          local top = math.clamp(F.reachOf(guns) - 8, LURE_LOW + 40, LURE_TOP)
           local humanoid = me:FindFirstChildOfClass("Humanoid")
           -- (one that has lately come to a lure is claimed at for longer: live 2026-11-01, a bot that comes out onto the
           -- body came 0.50 to 0.55 s after the body showed, knocked every time, and twice 0.84 and 0.91 s after, when the
@@ -32468,10 +32481,10 @@ local function start(hub)
           local comer = side.lureCame[player] ~= nil and now - side.lureCame[player] < DH.K.LURE_CAME
           -- (one that keeps to a ring about where it has the body, side.ringOf: from the ring's middle, if the guns reach across it)
           local ring = side.ringOf(player, now)
-          if ring and ring.radius > reachOf(guns) - 8 then ring = nil end
+          if ring and ring.radius > F.reachOf(guns) - 8 then ring = nil end
           local stepFor = ring and side.ringHold(player) or nil
           visit = { kind = "strike", player = player, character = character, began = now, done = {}, lure = spot, flak = true,
-            centre = spot + Vector3.new(0, (LURE_LOW + top) / 2, 0), half = (top - LURE_LOW) / 2, life = (humanoid and humanoid.Health or 0) + armorOf(me),
+            centre = spot + Vector3.new(0, (LURE_LOW + top) / 2, 0), half = (top - LURE_LOW) / 2, life = (humanoid and humanoid.Health or 0) + F.armorOf(me),
             fire = (ring and DH.K.RING_FIRE) or (comer and DH.K.LURE_FIRE_COMER) or LURE_FIRE,
             ring = ring, stepFor = stepFor, hold = ring and spot + Vector3.new(0, DH.K.RING_CLEAR, 0) or nil,
             -- (a ring's show is the lure's own: there it comes out of the void as well, and is slower than at the steps)
@@ -32481,7 +32494,7 @@ local function start(hub)
           lureSpot, lureSeen = spot, now
           lureAt = now + (visit.show or lureShow) + visit.fire + LURE_REST       -- (however this one ends, none sooner than that)
           pin("spot", spot)
-          setStatus("luring: " .. name)
+          F.setStatus("luring: " .. name)
           return
         end
         pin("void")
@@ -32489,28 +32502,28 @@ local function start(hub)
         -- for between kills, or when every gun was dry: against one that hides and only shows
         -- itself, the Rifle was empty after three shots and stayed so, the other gun having
         -- rounds in it, and nothing was left that reaches from where it is safe to shoot.)
-        if state == "up" and now - (readAt[player] or now) > RELOAD_IDLE and reloadOne(not side.shortTurn(me, now)) then return end
-        setStatus("waiting: " .. name .. " (not holding still, void)")
+        if state == "up" and now - (readAt[player] or now) > RELOAD_IDLE and F.reloadOne(not side.shortTurn(me, now)) then return end
+        F.setStatus("waiting: " .. name .. " (not holding still, void)")
         return
       end
       if state == "up" and not held and DH.sure(coming, health, armor) then
         pin("void")
-        setStatus("killing: " .. name .. " (shots on their way, void)")
+        F.setStatus("killing: " .. name .. " (shots on their way, void)")
         return
       end
       local turns, sure = DH.plan(guns, clock(now), health, armor, now, every, coming)
       if #turns == 0 then
         pin("void")
-        setStatus("killing: " .. name .. " (void)")
+        F.setStatus("killing: " .. name .. " (void)")
         return
       end
       -- be there just as the first gun can fire, and as the shield runs out
       local wait = turns[1].at - now - lag()
       -- (a swarm can afford to be early at a shield; a region is shot into from one place, where nobody should be for long)
-      if state == "shield" then wait = math.max(wait, shieldLeft(character, now) - lag() - O.shieldLead - (not seen.haunt and side.early(player, now) or 0)) end
+      if state == "shield" then wait = math.max(wait, F.shieldLeft(character, now) - lag() - O.shieldLead - (not seen.haunt and side.early(player, now) or 0)) end
       if wait > 0 and not (held and state == "up") then
         pin("void")
-        setStatus((state == "shield" and "waiting: " or "killing: ") .. name .. " (void)")
+        F.setStatus((state == "shield" and "waiting: " or "killing: ") .. name .. " (void)")
         return
       end
       -- at where the server has it: for one that is moving, that far along its path
@@ -32533,7 +32546,7 @@ local function start(hub)
         -- (not for a strafe: one picked to go round them goes round them for this one too, and the stomp follows by a short hop)
         local finishing = sure and O.stomp and O.finish == "above" and not swarms() and not seen.haunt and not STRAFES[side.kindNow or O.hover]
         -- (not one under a floor: the nearest wall to it is that floor, inside its claims' 22 studs; it is shot from out beside it)
-        local inside = O.bunker and not (seen.haunt and (seen.haunt.den or seen.haunt.snipe or seen.haunt.press)) and not side.underFloor(hit, character) and side.bunker(character, seen.present and seen.aim or torso.Position, hit, reachOf(guns) - (seen.haunt and seen.haunt.radius or 0)) or {}
+        local inside = O.bunker and not (seen.haunt and (seen.haunt.den or seen.haunt.snipe or seen.haunt.press)) and not side.underFloor(hit, character) and side.bunker(character, seen.present and seen.aim or torso.Position, hit, F.reachOf(guns) - (seen.haunt and seen.haunt.radius or 0)) or {}
         -- .knock, and every chat command after .under (the job's `under`): out of the floor they stand on, whatever Bunker says.
         -- Where none can be had it is shot from the usual place, and says so once.
         local knocking = DH.job
@@ -32544,7 +32557,7 @@ local function start(hub)
           if fight and fight.under and fight.players[player.UserId] ~= nil then knocking, underNow = fight, true end
         end
         if underNow then
-          inside = side.underSpots(character, seen.present and seen.aim or torso.Position, hit, reachOf(guns))
+          inside = side.underSpots(character, seen.present and seen.aim or torso.Position, hit, F.reachOf(guns))
           if #inside == 0 and not knocking.noFloorSaid then
             knocking.noFloorSaid = true
             pcall(function() Window.toast({ title = "no floor to go under, shooting from the usual place", icon = "triangle-alert", tone = "warn" }) end)
@@ -32552,7 +32565,7 @@ local function start(hub)
         end
         if #inside > 0 then finishing = false end
         -- (riding, the shot comes from where the body was a moment ago: that much is kept back from the reach)
-        local reach = reachOf(guns)
+        local reach = F.reachOf(guns)
         if fast then reach = math.max(reach - seen.velocity.Magnitude * 0.15 / 0.8, 12) end
         -- A region is shot into from where every part of it is in reach. From one place, as far off as
         -- that allows: every claim then goes on where the hit may be (5 tries in 6 were taken). But a
@@ -32560,13 +32573,13 @@ local function start(hub)
         -- 14 s of standing there), so with Frenzy on, or From set to Swarm, it is done out of a swarm
         -- about the middle of the region, claimed from the two places the server may have the body at.
         if seen.haunt and not seen.haunt.pounce and not seen.haunt.snipe and not seen.haunt.press then reach = math.max(reach - seen.haunt.radius, 12) end
-        if seen.haunt and seen.haunt.pounce then seen.haunt.danger = pounceDanger(player, seen.haunt.spot) end
+        if seen.haunt and seen.haunt.pounce then seen.haunt.danger = F.pounceDanger(player, seen.haunt.spot) end
         if #inside > 0 then
           pool.list, pool.at, pool.owner, pool.blind, pool.column, pool.swarm, pool.close, pool.strafe = inside, os.clock(), character, false, false, false, false, nil
           pool.bunker = true
         else
           pool.bunker = nil
-          refreshPool(character, centre, hit, reach, (finishing and "above") or (seen.haunt and ((seen.haunt.press and "press") or (seen.haunt.snipe and "snipe") or (seen.haunt.den and (seen.haunt.pounce and "pounce" or "afar")) or (swarms() and "swarm") or "far")) or nil, seen.haunt)
+          F.refreshPool(character, centre, hit, reach, (finishing and "above") or (seen.haunt and ((seen.haunt.press and "press") or (seen.haunt.snipe and "snipe") or (seen.haunt.den and (seen.haunt.pounce and "pounce" or "afar")) or (swarms() and "swarm") or "far")) or nil, seen.haunt)
           -- (from inside a wall, a region is shot into for nothing; from out in the open, the body is
           -- what gets shot: seen live, all five deaths of a minute against five came standing there)
           if O.bunker and not O.flakOpen and seen.haunt and not seen.haunt.den and not seen.haunt.snipe and not seen.haunt.press then pool.blind = true end
@@ -32581,7 +32594,7 @@ local function start(hub)
               pool.list, pool.at, pool.owner, pool.blind, pool.column, pool.swarm, pool.close, pool.strafe = from, os.clock(), character, false, false, false, false, nil
               pool.bunker = true
             else
-              refreshPool(character, centre, edge, reach, finishing and "above" or nil)
+              F.refreshPool(character, centre, edge, reach, finishing and "above" or nil)
               side.openOnly(centre, edge)
             end
             if pool.blind then edge = nil else hit = edge end
@@ -32592,7 +32605,7 @@ local function start(hub)
         if pool.blind then side.blind[player] = now end
         if pool.blind then
           pin("void")
-          setStatus("no clear line: " .. name)
+          F.setStatus("no clear line: " .. name)
           return
         end
         visit = { kind = "strike", player = player, character = character, began = now, done = {}, centre = centre, flak = seen.haunt ~= nil,
@@ -32603,14 +32616,14 @@ local function start(hub)
           pounceShots = seen.haunt ~= nil and seen.haunt.pounce == true and seen.haunt.shots or nil }
         if visit.press then
           local mine = me:FindFirstChildOfClass("Humanoid")
-          visit.life = (mine and mine.Health or 0) + armorOf(me)
+          visit.life = (mine and mine.Health or 0) + F.armorOf(me)
           DH.presses += 1
         end
         if visit.den and dens[player] then dens[player].spentAt = dens[player].at end
         if visit.den then DH.ambushes += 1 end
         if visit.pounce then
           local mine = me:FindFirstChildOfClass("Humanoid")
-          visit.life = (mine and mine.Health or 0) + armorOf(me)
+          visit.life = (mine and mine.Health or 0) + F.armorOf(me)
         end
         visit.above = finishing and pool.column and O.hover ~= "above"
         visit.swarm = pool.swarm
@@ -32642,9 +32655,9 @@ local function start(hub)
       if gone or (not visit.proved and not visit.press and visit.upAt ~= nil and now - visit.upAt > lag() + 1) then
         -- (a try still in the air is given the time its answer takes, from where the body is; but not
         -- by a stay in a room, whose time is up: that answer is settled after, like any other)
-        if visit.den or not (visit.tried and not visit.proved and now - visit.triedAt < answerTime() + 0.06) then
+        if visit.den or not (visit.tried and not visit.proved and now - visit.triedAt < F.answerTime() + 0.06) then
           if held then drop() else leave() end
-          setStatus("waiting: " .. name .. " (not holding still, void)")
+          F.setStatus("waiting: " .. name .. " (not holding still, void)")
           return
         end
       elseif visit.flak or visit.bunker then
@@ -32669,7 +32682,7 @@ local function start(hub)
       lureSeen = now
       -- shot at while it stood or swarmed: no more of it for a while, and next time it stands for less
       local humanoid = me:FindFirstChildOfClass("Humanoid")
-      if not visit.hurt and (humanoid and humanoid.Health or 0) + armorOf(me) < visit.life - 0.5 then
+      if not visit.hurt and (humanoid and humanoid.Health or 0) + F.armorOf(me) < visit.life - 0.5 then
         visit.hurt = true
         DH.lureHurt += 1
         if age < show + 0.15 then lureShow = math.max(lureShow - 0.03, 0.13) end
@@ -32681,12 +32694,12 @@ local function start(hub)
       local standing = visit.stand ~= nil and now < visit.stand and DH.stateOf(player) == "up"
       if age < show then
         pin("spot", visit.lure)
-        setStatus("luring: " .. name)
+        F.setStatus("luring: " .. name)
         return
       end
       if age > show + (visit.fire or LURE_FIRE) and not standing then
         -- over: back to the void, once a try still in the air has had the time its answer takes
-        if not (visit.tried and not visit.proved and now - visit.triedAt < answerTime() + 0.06) then
+        if not (visit.tried and not visit.proved and now - visit.triedAt < F.answerTime() + 0.06) then
           lureIdle[player] = visit.came and 0 or (lureIdle[player] or 0) + 1
           -- One that shoots the lure is not shown another for a while, and four times as long for
           -- each one more it shoots: it is not coming for the body, it is waiting for it.
@@ -32694,7 +32707,7 @@ local function start(hub)
           local burnt = visit.hurt and math.min(LURE_BURNT * 4 ^ (lureBurn[player] - 1), LURE_SHUN) or nil
           lureAt = now + (burnt or LURE_REST * (1 + math.min(lureIdle[player], LURE_IDLE) * 0.5)) * (0.8 + 0.6 * math.random())
           leave()
-          setStatus("waiting: " .. name .. " (not holding still, void)")
+          F.setStatus("waiting: " .. name .. " (not holding still, void)")
           return
         end
       end
@@ -32717,16 +32730,16 @@ local function start(hub)
           visit.aims[#visit.aims + 1] = visit.lure + lift * back
         end
         pin("spot", visit.hold)
-        setStatus("luring: " .. name .. (standing and " (hit, a held shot coming)" or " (ring)"))
+        F.setStatus("luring: " .. name .. (standing and " (hit, a held shot coming)" or " (ring)"))
         hit = visit.hold
         if age > show + (visit.fire or LURE_FIRE) and not standing then return end
       else
         if not visit.swarm then
-          refreshPool(character, visit.centre, visit.lure, visit.half, "lure")
+          F.refreshPool(character, visit.centre, visit.lure, visit.half, "lure")
           if pool.blind then
             lureAt = now + 5
             leave()
-            setStatus("waiting: " .. name .. " (not holding still, void)")
+            F.setStatus("waiting: " .. name .. " (not holding still, void)")
             return
           end
           visit.swarm = true
@@ -32737,7 +32750,7 @@ local function start(hub)
         pinned.centre, pinned.fast = visit.centre, false
         pin("strike", player)
         pinned.air = nil
-        setStatus("luring: " .. name .. (standing and " (hit, a held shot coming)" or " (swarm)"))
+        F.setStatus("luring: " .. name .. (standing and " (hit, a held shot coming)" or " (swarm)"))
         hit = visit.lure + Vector3.new(0, 4, 0)
         if age < LURE_FROM or (age > show + (visit.fire or LURE_FIRE) and not standing) then return end
       end
@@ -32746,10 +32759,10 @@ local function start(hub)
       -- once it is there). Over when it has had its time, has bought, is seen doing something else
       -- far from the pad, or the body is hurt here.
       local humanoid = me:FindFirstChildOfClass("Humanoid")
-      local hurt = (humanoid and humanoid.Health or 0) + armorOf(me) < visit.life - 0.5
+      local hurt = (humanoid and humanoid.Health or 0) + F.armorOf(me) < visit.life - 0.5
       local away = there and seen.present and (seen.aim - visit.pad).Magnitude > DH.PAD.NEAR
-      if now > visit.upto or hurt or away or armorOf(character) >= DH.PAD.BELOW then
-        if not (visit.tried and not visit.proved and now - visit.triedAt < answerTime() + 0.06) or hurt then
+      if now > visit.upto or hurt or away or F.armorOf(character) >= DH.PAD.BELOW then
+        if not (visit.tried and not visit.proved and now - visit.triedAt < F.answerTime() + 0.06) or hurt then
           side.padFrom[player] = nil
           -- (2026-10-31: one that never came, or shot the body while it waited, is waited for less and
           -- less: twice as long a rest each time, up to a minute, until a wait catches it. Seen live
@@ -32761,50 +32774,50 @@ local function start(hub)
           if not visit.proved then
             local misses = (side.padMiss[player] or 0) + 1
             side.padMiss[player] = misses
-            local putOff = hurt or armorOf(character) < DH.PAD.BELOW
+            local putOff = hurt or F.armorOf(character) < DH.PAD.BELOW
             side.padRest[player] = now + (putOff and DH.PAD.REST_MOST or math.min(DH.PAD.REST * 2 ^ (misses - 1), DH.PAD.REST_MOST))
           else
             side.padMiss[player] = 0
           end
           leave()
-          setStatus("waiting: " .. name .. " (not holding still, void)")
+          F.setStatus("waiting: " .. name .. " (not holding still, void)")
           return
         end
       end
       pin("spot", visit.from)
       hit = (there and seen.present and (seen.aim - visit.pad).Magnitude <= DH.PAD.NEAR) and seen.aim or visit.pad
-      setStatus("waiting at the pad: " .. name)
+      F.setStatus("waiting at the pad: " .. name)
       -- (still shielded: a shot now would do nothing, and its gun would be busy when it counts)
       if state ~= "up" then return end
     elseif visit.bait then
       -- standing still at home: the hit is claimed at the follower where it is seen to be, or, until
       -- it has been seen to arrive, at the body's own place, where it is on its way to
       pin("spot", visit.bait)
-      if not (there and (seen.aim - visit.bait).Magnitude <= reachOf(guns)) then hit = visit.bait + Vector3.new(0, 4, 0) end
+      if not (there and (seen.aim - visit.bait).Magnitude <= F.reachOf(guns)) then hit = visit.bait + Vector3.new(0, 4, 0) end
       if not visit.proved and not visit.spent and now - visit.began > lag() + BAIT_WAIT then
         -- it did not come (or not near enough): no more tries, and not again for a moment
         baitAt, baitRest, visit.spent = now, 0.4 + math.random() * 0.5, true
       end
       if visit.spent and not visit.proved then
         -- back to the void once the last try has had the time its answer takes
-        if visit.tried and now - visit.triedAt < answerTime() + 0.06 then return end
+        if visit.tried and now - visit.triedAt < F.answerTime() + 0.06 then return end
         leave()
-        setStatus("waiting: " .. name .. " (not holding still, void)")
+        F.setStatus("waiting: " .. name .. " (not holding still, void)")
         return
       end
       followers[player] = now
-      setStatus(visit.proved and ("killing: " .. name) or ("baiting: " .. name))
+      F.setStatus(visit.proved and ("killing: " .. name) or ("baiting: " .. name))
     else
       local riding = not visit.bunker and (fast or (visit.fastAt ~= nil and now - visit.fastAt < 0.2))
       -- over it too soon: the shot that was to knock has not been answered, so back into the swarm
-      if visit.over and not visit.proved and now - visit.over > answerTime() + 0.15 then visit.over = nil end
+      if visit.over and not visit.proved and now - visit.over > F.answerTime() + 0.15 then visit.over = nil end
       -- (a pounce stands where it was put: that place was picked out of the reach of the hider's claims, and a swing would eat into that)
       pinned.centre, pinned.fast = visit.centre, riding or visit.pounce
       -- (Press: hurt here or just after, or it has shot since, and it is left alone. See side.PRESS)
       if visit.press then
         if not side.pressOk(player, now, seen.haunt ~= nil and seen.haunt.press ~= nil and seen.haunt.press.follow == true) then
           leave()
-          setStatus("waiting: " .. name .. " (pressed, backing off, void)")
+          F.setStatus("waiting: " .. name .. " (pressed, backing off, void)")
           return
         end
         side.pressLast = { player = player, at = now, life = visit.life, spot = seen.haunt and seen.haunt.press and seen.haunt.press.centre or nil }
@@ -32812,7 +32825,7 @@ local function start(hub)
       end
       if visit.pounce and visit.life and not visit.hurt then
         local mine = me:FindFirstChildOfClass("Humanoid")
-        if (mine and mine.Health or 0) + armorOf(me) < visit.life - 0.5 then
+        if (mine and mine.Health or 0) + F.armorOf(me) < visit.life - 0.5 then
           visit.hurt = true
           side.burn(player, now)
         end
@@ -32829,18 +32842,18 @@ local function start(hub)
         if now - visit.placedAt > O.exposeMax then
           DH.movedOn = (DH.movedOn or 0) + 1
           leave()
-          setStatus("killing: " .. name .. " (moving on)")
+          F.setStatus("killing: " .. name .. " (moving on)")
           return
         end
       end
       local from = (visit.counter and " (counter)") or (visit.snipe and " (snipe)") or (visit.press and " (press)") or (visit.over and " (over it)") or (visit.pounce and " (pounce)") or (visit.den and " (ambush)") or (visit.bunker and visit.flak and " (flak, from a wall)") or (visit.flak and " (flak)") or (visit.edge and " (in a wall)") or (visit.bunker and " (from a wall)") or (visit.swarm and " (swarm)") or (visit.close and " (indoors)") or (visit.above and " (from above)") or (riding and " (riding)") or ""
       if state ~= "up" then
-        setStatus("waiting: " .. name .. from)
+        F.setStatus("waiting: " .. name .. from)
         return
       end
-      setStatus("killing: " .. name .. from)
+      F.setStatus("killing: " .. name .. from)
     end
-    if flagOf(effectsOf(me), "Reload") then return end
+    if flagOf(F.effectsOf(me), "Reload") then return end
     -- Whose turn it is: planned afresh every frame from what has really been fired. Each gun has one
     -- turn in a round; blinking, a stay is one round, and holding, the next round starts when no gun
     -- left in this one can fire soon (so a slow gun cooling down never holds a fast one up).
@@ -32877,7 +32890,7 @@ local function start(hub)
       turn = { gun = turn.gun, shots = whole, at = earliest(clock(now), turn.gun.name, math.max(now, turn.at), whole, turn.gun.cooldown + DH.rate.margin) }
     end
     -- a try still in the air is given the time its answer takes before the place is left
-    local owed = trying and now - visit.triedAt < answerTime() + 0.06
+    local owed = trying and now - visit.triedAt < F.answerTime() + 0.06
     local patience = visit.proved and math.max(LINGER, DH.rate.gap + 0.1) or lag() + 0.1
     if not turn or turn.at - now > patience then
       -- nothing more to send from here
@@ -32896,7 +32909,7 @@ local function start(hub)
         -- the shot just fired is the one that knocks, and the body is straight over the target: the
         -- stay lasts the moment it takes the drop to show, and the stomp goes from where it stands
         local drops = DH.knockAt(coming, health, armor)
-        if drops <= now + 0.05 and now - drops < answerTime() + 0.08 then return end
+        if drops <= now + 0.05 and now - drops < F.answerTime() + 0.08 then return end
         -- its health is on the floor: the flag that says it is down is on its way (0.04 to 0.09 s behind, as measured)
         local humanoid = character:FindFirstChildOfClass("Humanoid")
         if humanoid and humanoid.Health <= FLOOR and now - visit.provedAt < 0.5 then return end
@@ -32905,24 +32918,24 @@ local function start(hub)
         -- Out of a swarm, the shot that knocks is away: over them now, a short hop, to be there as they drop.
         local drops = DH.knockAt(coming, health, armor)
         local humanoid = character:FindFirstChildOfClass("Humanoid")
-        if (drops <= now + 0.05 and now - drops < answerTime() + 0.08) or (humanoid and humanoid.Health <= FLOOR and now - visit.provedAt < 0.5) then
+        if (drops <= now + 0.05 and now - drops < F.answerTime() + 0.08) or (humanoid and humanoid.Health <= FLOOR and now - visit.provedAt < 0.5) then
           visit.over = visit.over or now
           return
         end
       end
       leave()
-      setStatus("killing: " .. name .. " (void)")
+      F.setStatus("killing: " .. name .. " (void)")
       return
     end
     if now < turn.at then return end
     local gun = turn.gun
     local handle = gun.tool:FindFirstChild("Handle")
     if not handle then return end
-    ignoring(character)
+    F.ignoring(character)
     local reachHit = hit
     if O.walls and not visit.lure and trail[#trail] and trail[#trail][3] ~= "void" then
       local here = trail[#trail][2]
-      if (here - hit).Magnitude <= gun.range and not clearLine(here, hit, strict) then reachHit = side.toward(here, hit, gun.range) or hit end
+      if (here - hit).Magnitude <= gun.range and not F.clearLine(here, hit, strict) then reachHit = side.toward(here, hit, gun.range) or hit end
     end
     local origins, ripe = muzzles(handle, now, reachHit, gun.range)
     -- (a region shot into by a body that moves on every few hundredths of a second (Most in one
@@ -32942,7 +32955,7 @@ local function start(hub)
       local last = trail[#trail]
       if not last or (last[3] ~= "strike" and last[3] ~= "spot") then return end
       local here = last[2]
-      if (here - hit).Magnitude <= gun.range and clearLine(here, hit, strict) then return end
+      if (here - hit).Magnitude <= gun.range and F.clearLine(here, hit, strict) then return end
       if owed then return end
       if visit.bait then baitAt, baitRest = now, 0.4 + math.random() * 0.5 end
       if held and not visit.bait then drop() else leave() end
@@ -32958,11 +32971,11 @@ local function start(hub)
       -- (where the shot came from and a ring about it, HAUNT_APART out, and the body's own last places, where one that
       -- comes out onto it is: as a lure claims)
       local from = seen.haunt.centre
-      hits = lureMarks(player, from - Vector3.new(0, 4, 0), 12, now, { from + Vector3.new(HAUNT_APART, 0, 0), from - Vector3.new(HAUNT_APART, 0, 0),
+      hits = F.lureMarks(player, from - Vector3.new(0, 4, 0), 12, now, { from + Vector3.new(HAUNT_APART, 0, 0), from - Vector3.new(HAUNT_APART, 0, 0),
         from + Vector3.new(0, 0, HAUNT_APART), from - Vector3.new(0, 0, HAUNT_APART) })
       visit.flak = true
     elseif seen.haunt and (hit - seen.haunt.centre).Magnitude < 1 then
-      hits = flakMarks(player, seen.haunt, now)
+      hits = F.flakMarks(player, seen.haunt, now)
       if not hits or #hits < 2 then return end         -- (nowhere it has been long enough ago yet, or one place only: not yet)
       hits.flak = true
       visit.flak = true
@@ -32993,8 +33006,8 @@ local function start(hub)
       end
     elseif visit.lure then
       -- (what it has been seen to come to is picked once for the lure; where the body has just been is new each time)
-      visit.cover = visit.cover or lureCover(player, visit.lure)
-      hits = lureMarks(player, visit.lure, 12, now, visit.cover)
+      visit.cover = visit.cover or F.lureCover(player, visit.lure)
+      hits = F.lureMarks(player, visit.lure, 12, now, visit.cover)
     end
     -- (a lure that was hit with a shot held behind that one: where the shot came from as well, first, as the strike back
     -- claims, see side.struck. Live 2026-11-01 evening: a lure hit 100 to 55, standing on as it should, claimed only
@@ -33013,7 +33026,7 @@ local function start(hub)
       -- (no try until the server can have one of those places: it would only be thrown away)
       if not ripe then return end
       local tries = visit.tries or 0
-      attempt(visit, gun, turn.shots, origins, hits, aim, now, health, armor)
+      F.attempt(visit, gun, turn.shots, origins, hits, aim, now, health, armor)
       if visit.counter and (visit.tries or 0) > tries then visit.rot += (gun.hits > 1 and side.COUNTER.SHELLS or side.COUNTER.MARKS) end
       if visit.den and (visit.tries or 0) > tries then visit.rot += (visit.pounce and math.max(4, math.floor(POUNCE_MARKS / (visit.pounceShots or 1) + 0.5)) or AMBUSH_MARKS) end
       if (visit.press or (visit.lure and visit.ring)) and hits.from and (visit.tries or 0) > tries then
@@ -33033,7 +33046,7 @@ local function start(hub)
       return
     end
     -- the server has just taken a shot from here: this gun's whole turn goes at once
-    if volley(gun, turn.shots, origins, hits, aim, now, character, health, armor) then visit.done[gun.name] = true end
+    if F.volley(gun, turn.shots, origins, hits, aim, now, character, health, armor) then visit.done[gun.name] = true end
   end
   -- One frame of the stomp. A knocked body is the server's to hold and the other client's to drop:
   -- the root is anchored where the server had it, and for a fifth of a second all of the body is
@@ -33047,7 +33060,7 @@ local function start(hub)
   -- fast for that, or goes sideways, is waited for out of reach and stomped where it comes to rest.
   -- Everywhere else the place is proven as for a shot (a round at the body: the server takes it and
   -- it does nothing), and the stomp goes the moment that is answered.
-  local function stompOn(player, me, now)
+  F.stompOn = function(player, me, now)
     local character = player.Character
     local torso = character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso")
     local name = player.Name
@@ -33057,7 +33070,7 @@ local function start(hub)
       -- the body fell out of the world: only the root is left, where the server anchored it
       drop()
       pin("void")
-      setStatus("stomping: " .. name .. " (no body, void)")
+      F.setStatus("stomping: " .. name .. " (no body, void)")
       return
     end
     -- already standing over it, proven there, when it dropped: the stomp goes at once
@@ -33080,7 +33093,7 @@ local function start(hub)
       and now - (downAt[character] or now) < ((side.resets[player] or 0) >= 2 and side.RESET_SURE or side.RESET_WAIT) then
       drop()
       pin("void")
-      setStatus("waiting: " .. name .. " (knocked, it resets itself)")
+      F.setStatus("waiting: " .. name .. " (knocked, it resets itself)")
       return
     end
     -- What is known of the body: whether what is drawn of it is where it is yet, and whether there
@@ -33091,19 +33104,19 @@ local function start(hub)
     local shown = since >= (moved and SHOW_LATE or SHOW) or (root ~= nil and (Vector3.new(root.Position.X, 0, root.Position.Z) - flat).Magnitude > 1.5)
       -- (or it is seen to be falling: only the body itself does that. Before it shows, what is drawn of it sinks at 3 to 10 studs a second and no faster)
       or (since >= 0.2 and torso.AssemblyLinearVelocity.Y < -SHOW_FALL)
-    ignoring(character)
-    local aloft = clearLine(torso.Position, torso.Position - Vector3.new(0, AIR_CLEAR, 0), strict)
+    F.ignoring(character)
+    local aloft = F.clearLine(torso.Position, torso.Position - Vector3.new(0, AIR_CLEAR, 0), strict)
     follow(character, torso, now)
     local velocity = fall.velocity
     -- In the air and shown, it is ridden down: unless it is falling too fast by now (what is drawn
     -- of it is old, and it has gained speed since), or going sideways, or will have landed by the
     -- time a stomp on it could be judged (a body that has landed is not where its fall would put it).
     local air = aloft and shown
-    local rides = air and velocity.Y - workspace.Gravity * airSeen() >= -AIR_MOST and Vector3.new(velocity.X, 0, velocity.Z).Magnitude <= AIR_SIDE
+    local rides = air and velocity.Y - workspace.Gravity * F.airSeen() >= -AIR_MOST and Vector3.new(velocity.X, 0, velocity.Z).Magnitude <= AIR_SIDE
     if rides then
-      local till = airLead() + AIR_AHEAD
+      local till = F.airLead() + AIR_AHEAD
       local sinks = 0.5 * workspace.Gravity * till * till - velocity.Y * till
-      rides = clearLine(torso.Position, torso.Position - Vector3.new(0, sinks + AIR_UP, 0), strict)
+      rides = F.clearLine(torso.Position, torso.Position - Vector3.new(0, sinks + AIR_UP, 0), strict)
     end
     -- A body that cannot be ridden falls from there (380 studs in 2.1 s was seen): that is waited
     -- for out of reach. One knocked on the ground only settles where it lies, a few studs: that is
@@ -33121,12 +33134,12 @@ local function start(hub)
         visit = { kind = "stomp", player = player, character = character, began = now, proved = true, provedAt = now, near = true }
       elseif falling then
         pin("void")
-        setStatus("stomping: " .. name .. " (falling, void)")
+        F.setStatus("stomping: " .. name .. " (falling, void)")
         return
       elseif not already and (now - lastStomp < math.max(O.stompEvery, STOMP_MISS) - lag()) then
         -- missed stomp cooldown still running: wait it out in the void
         pin("void")
-        setStatus("stomping: " .. name .. " (void)")
+        F.setStatus("stomping: " .. name .. " (void)")
         return
       elseif not already and not aloft and not held and not limbo and not O.salvo and not side.grabbing(player)
         and ready < math.huge and ready - now > lag()
@@ -33134,7 +33147,7 @@ local function start(hub)
         -- body only just went down and no gun is ready for the proving shot yet: give it a short
         -- moment (was infinite void until a gun was free, which often meant it never stomped)
         pin("void")
-        setStatus("stomping: " .. name .. " (void)")
+        F.setStatus("stomping: " .. name .. " (void)")
         return
       else
         visit = { kind = "stomp", player = player, character = character, began = now }
@@ -33167,19 +33180,19 @@ local function start(hub)
         visit.coverAt = offset and (torso.Position + offset) or false
       end
       if visit.coverAt then
-        setStatus("stomping: " .. name .. " (finding it, from a wall)")
+        F.setStatus("stomping: " .. name .. " (finding it, from a wall)")
         pin("spot", visit.coverAt)
         return
       end
     end
-    setStatus("stomping: " .. name .. ((hidden and " (finding it)") or (rides and " (in the air)") or ""))
+    F.setStatus("stomping: " .. name .. ((hidden and " (finding it)") or (rides and " (in the air)") or ""))
     pin("stomp", player)
     pinned.air = rides or nil
     -- (its guns are free while it is here: anyone else hunted in reach. Not a reload: measured, a
     -- stomp sent while one runs does nothing, three times of three, and the same stomp after it
     -- killed in 0.05 s)
     side.cross(me, now, player)
-    local remote = mainEvent()
+    local remote = F.mainEvent()
     if not remote or hidden then return end
     if visit.proved and hopAt > visit.provedAt then visit.proved, visit.tried, visit.tries, visit.failed = nil, nil, 0, nil end
     if not visit.proved then
@@ -33187,17 +33200,17 @@ local function start(hub)
       if falling then
         -- it is falling from a height: waited for out of reach, and the place proven when it has landed
         if held then drop() else leave() end
-        setStatus("stomping: " .. name .. " (falling, void)")
+        F.setStatus("stomping: " .. name .. " (falling, void)")
         return
       end
-      local here = math.min(settledFor(now), over and now - over or 0)
+      local here = math.min(F.settledFor(now), over and now - over or 0)
       if rides then
         -- A falling body is not shot at to prove the place: what is drawn of it is not where a hit
         -- on it would count. By the clock, from when this body last hopped.
-        if settledFor(now) < (visit.near and lagNear() or lag() + 0.08) then return end
+        if F.settledFor(now) < (visit.near and F.lagNear() or lag() + 0.08) then return end
         visit.proved, visit.provedAt = true, now
       elseif visit.near then
-        if here < lagNear() then return end
+        if here < F.lagNear() then return end
         visit.proved, visit.provedAt = true, now
       end
       -- (Bring: a pick-up is placed by the clock; a round would only cost a reload)
@@ -33212,15 +33225,15 @@ local function start(hub)
       local probe = visit.tried and entry(guns, visit.gun) or nil
       if not probe then
         for _, gun in ipairs(guns) do
-          local unanswered = limbo ~= nil and limbo.gun == gun.name and now - limbo.triedAt < answerTime() + 0.06
+          local unanswered = limbo ~= nil and limbo.gun == gun.name and now - limbo.triedAt < F.answerTime() + 0.06
           if not unanswered and not side.crossingGun(gun.name) and gun.ammo > 0 and now >= gun.idleAt and not inTheWay(clock(now), gun.name, now, 1, gun.cooldown) and (not probe or gun.ammo > probe.ammo) then probe = gun end
         end
       end
       local handle = probe and probe.tool:FindFirstChild("Handle")
       if visit.proved then
         -- (by the clock, above)
-      elseif handle and not flagOf(effectsOf(me), "Reload") then
-        attempt(visit, probe, 1, { handle.Position }, { torso.Position }, torso, now)
+      elseif handle and not flagOf(F.effectsOf(me), "Reload") then
+        F.attempt(visit, probe, 1, { handle.Position }, { torso.Position }, torso, now)
         if visit.failed then leave() end
         return
       elseif not O.salvo and ready < math.huge and ready - now < 0.4 then
@@ -33234,8 +33247,8 @@ local function start(hub)
       if now - lastStomp < math.max(O.stompEvery, STOMP_MISS) then return end
       -- (in step with a fall: the clock above has already said the server has the body here)
       -- ground bodies only need a short continuous over-time once proved (was lag()+0.12 which often never passed)
-      local need = (rides and AIR_DWELL) or (visit.near and lagNear()) or (visit.proved and 0.06) or math.max(lag(), 0.10) + 0.02
-      if not stoodOver(torso, need, now, rides and airLead() or nil) then
+      local need = (rides and AIR_DWELL) or (visit.near and F.lagNear()) or (visit.proved and 0.06) or math.max(lag(), 0.10) + 0.02
+      if not F.stoodOver(torso, need, now, rides and F.airLead() or nil) then
         -- not over it for long enough yet (it moved, or fell away from under a stay that was): wait, or start again
         if falling then
           if held then drop() else leave() end
@@ -33257,7 +33270,7 @@ local function start(hub)
       return
     end
     -- sent and not dead yet: a miss keeps the next from counting for a while, so that is waited out away from here
-    if now - visit.stomped > math.max(0.3, answerTime() + 0.1) then
+    if now - visit.stomped > math.max(0.3, F.answerTime() + 0.1) then
       if held then drop() else leave() end
     end
   end
@@ -33266,8 +33279,8 @@ local function start(hub)
   local function step()
     local now = os.clock()
     local me, root, humanoid = B.character(), B.root(), B.humanoid()
-    local effects = effectsOf(me)
-    tally(now)
+    local effects = F.effectsOf(me)
+    F.tally(now)
     watch(now)
     if not (me and root and humanoid and effects) or humanoid.Health <= 0 or flagOf(effects, "Dead") then
       if alive then
@@ -33277,7 +33290,7 @@ local function start(hub)
         local named = effects and effects:FindFirstChild("LastDamager")
         local by = named and named:IsA("ObjectValue") and named.Value and Players:GetPlayerFromCharacter(named.Value)
         if by and by ~= B.LP then
-          local score = scoreOf(by.UserId, by.Name)
+          local score = F.scoreOf(by.UserId, by.Name)
           score.deaths += 1
           feed(string.format("DIED  to %s  [%d / %d]", by.Name, score.kills, score.deaths))
         else
@@ -33288,7 +33301,7 @@ local function start(hub)
       table.clear(side.crossings)
       table.clear(fired); table.clear(estimate)
       pin(nil)
-      setStatus("respawning")
+      F.setStatus("respawning")
       return
     end
     alive = true
@@ -33297,7 +33310,7 @@ local function start(hub)
     side.settle(now)
     if not me:FindFirstChild("FULLY_LOADED_CHAR") then
       pin(nil)
-      setStatus("loading")
+      F.setStatus("loading")
       return
     end
     -- a seat under the hover point would weld the body to it; and turned to look down at a target
@@ -33307,7 +33320,7 @@ local function start(hub)
       -- knocked, the server anchors the root and takes the rest of the body: there is nowhere to go
       drop()
       pin(nil)
-      setStatus("knocked")
+      F.setStatus("knocked")
       return
     end
     equip(me)
@@ -33315,14 +33328,14 @@ local function start(hub)
     -- its knock may run out on the way, and a reload here would hold the whole loop)
     local job = DH.job
     if job and job.kind == "bring" then
-      local load = loadOf(me)
+      local load = F.loadOf(me)
       if (load and load == job.player.Character) or job.dropping then
         DH.target = job.player
         side.bringStep(job.player, me, now)
         return
       end
     end
-    local player, state = choose(now)
+    local player, state = F.choose(now)
     DH.target = player
     local aimAt = player and player.Character and player.Character.Parent and torsoOf(player.Character)
     local fighting = (state == "up" and not (player and now - (readAt[player] or now) > DH.K.HIDE_QUIET)) or (state == "down" and O.stomp)
@@ -33333,9 +33346,9 @@ local function start(hub)
       return
     end
     if not visit then
-      local list = shopping(aimAt and aimAt.Position or (home and home.Position), now, not fighting)
+      local list = F.shopping(aimAt and aimAt.Position or (home and home.Position), now, not fighting)
       if #list > 0 then
-        goShopping(list)
+        F.goShopping(list)
         return
       end
       -- The cash round, in the time there is to spare: all of it when there is nobody to hunt or
@@ -33346,7 +33359,7 @@ local function start(hub)
         local spare = 0
         if not player or DH.broke then spare = 30
         elseif state == "dead" or state == "none" or state == "loading" then spare = 4
-        elseif state == "shield" then spare = shieldLeft(player.Character, now) - (lag() + O.shieldLead + 0.6 + side.early(player, now)) end
+        elseif state == "shield" then spare = F.shieldLeft(player.Character, now) - (lag() + O.shieldLead + 0.6 + side.early(player, now)) end
         if spare >= farm.LEAST and farm.visit(spare) then return end
       end
     end
@@ -33358,7 +33371,7 @@ local function start(hub)
     if not player then
       drop()
       pin("void")
-      if not reloadOne(false) then setStatus((next(DH.marked) or DH.hunting()) and "no target here (void)" or "no target marked (void)") end
+      if not F.reloadOne(false) then F.setStatus((next(DH.marked) or DH.hunting()) and "no target here (void)" or "no target marked (void)") end
       return
     end
     if state == "up" then
@@ -33366,8 +33379,8 @@ local function start(hub)
       if lack then
         drop()
         pin("void")
-        if lack == "none" then setStatus(#selected() == 0 and "no gun chosen (void)" or "no gun in hand (void)")
-        elseif not reloadOne(true) then setStatus("out of ammo (void)") end
+        if lack == "none" then F.setStatus(#F.selected() == 0 and "no gun chosen (void)" or "no gun in hand (void)")
+        elseif not F.reloadOne(true) then F.setStatus("out of ammo (void)") end
         return
       end
       strike(player, state, me, now)
@@ -33375,31 +33388,31 @@ local function start(hub)
     end
     if state == "down" and (O.stomp or (job and job.player == player and (job.kind == "kill" or job.kind == "bring"))) then
       -- (picked up by someone: nothing to stomp until they put it down or are put down)
-      local carrier, carried = carrierOf(player.Character)
+      local carrier, carried = F.carrierOf(player.Character)
       if carried then
         drop()
         pin("void")
-        setStatus("waiting: " .. player.Name .. " (carried" .. (carrier and (" by " .. carrier.Name) or "") .. ", void)")
+        F.setStatus("waiting: " .. player.Name .. " (carried" .. (carrier and (" by " .. carrier.Name) or "") .. ", void)")
         return
       end
-      stompOn(player, me, now)
+      F.stompOn(player, me, now)
       return
     end
     -- not ready: wait out of reach, and be back just before the shield drops
-    if state == "shield" and not short(me, now) and shieldLeft(player.Character, now) <= lag() + O.shieldLead + 0.05 + side.early(player, now) then
+    if state == "shield" and not short(me, now) and F.shieldLeft(player.Character, now) <= lag() + O.shieldLead + 0.05 + side.early(player, now) then
       strike(player, state, me, now)
       return
     end
     drop()
     pin("void")
     -- (shielded: only a reload that is over before the body has to be back at it)
-    local room = state == "shield" and (shieldLeft(player.Character, now) - (lag() + O.shieldLead + 0.1 + side.early(player, now))) or nil
-    if not reloadOne(false, room) then
-      setStatus("waiting: " .. player.Name .. " (" .. (state == "shield" and "shield" or state == "down" and "knocked" or "respawn") .. ", void)")
+    local room = state == "shield" and (F.shieldLeft(player.Character, now) - (lag() + O.shieldLead + 0.1 + side.early(player, now))) or nil
+    if not F.reloadOne(false, room) then
+      F.setStatus("waiting: " .. player.Name .. " (" .. (state == "shield" and "shield" or state == "down" and "knocked" or "respawn") .. ", void)")
     end
   end
 
-  local function ghostOff()
+  F.ghostOff = function()
     local model = ghost.model
     if model then
       -- (the flight, the body visuals and the aura were on it: back to the body first)
@@ -33448,7 +33461,7 @@ local function start(hub)
   end
   -- The tool in the body's hand, on the copy's: a picture of it (no scripts, no sounds, nothing that
   -- touches or weighs), held by the same grip the body's hand has.
-  local function mirrorTool(tool)
+  F.mirrorTool = function(tool)
     local handle = tool:FindFirstChild("Handle")
     local hand = ghost.model and (ghost.model:FindFirstChild("RightHand") or ghost.model:FindFirstChild("Right Arm"))
     local me = B.character()
@@ -33485,7 +33498,7 @@ local function start(hub)
   -- copy, started where the body's are and stopped when the body's stop; and the tool in its hand.
   -- Ten times a second is often enough for a pose. (first: the copy's first frame, in the pose the body
   -- is in already, with no blend in from a standing one)
-  local function ghostMirror(first)
+  F.ghostMirror = function(first)
     local now = os.clock()
     if not first and now - (ghost.mirrorAt or 0) < 0.1 then return end
     ghost.mirrorAt = now
@@ -33542,11 +33555,11 @@ local function start(hub)
     if ghost.toolFor ~= ghost.toolShown and now - (ghost.toolSince or now) >= settle then
       ghost.toolShown = ghost.toolFor
       if ghost.toolCopy then ghost.toolCopy:Destroy(); ghost.toolCopy = nil end
-      if ghost.toolShown and ghost.model then ghost.toolCopy = mirrorTool(ghost.toolShown) end
+      if ghost.toolShown and ghost.model then ghost.toolCopy = F.mirrorTool(ghost.toolShown) end
     end
   end
   -- the body's own footsteps, jump and landing (Roblox's character sounds), from the copy
-  local function ghostSounds(state, flat)
+  F.ghostSounds = function(state, flat)
     local sounds = ghost.sounds
     if not sounds then return end
     local running = sounds.Running
@@ -33580,10 +33593,10 @@ local function start(hub)
   -- (force: made again even if one is out, for a look of its own: see-through, or the flying kind. Otherwise the one
   -- out is kept: made again when the ragebot was switched on or off while hidden, it popped, its pose and its walk
   -- started over, and the view jumped to the new one)
-  local function ghostOn(force)
+  F.ghostOn = function(force)
     if not force and ghost.model and ghost.model.Parent and ghost.root and ghost.root.Parent and ghost.subject and ghost.subject.Parent then return end
     local keep = ghost.model and ghost.cframe
-    ghostOff()
+    F.ghostOff()
     local me = B.character()
     if not (me and home) then return end
     local was = me.Archivable
@@ -33745,14 +33758,14 @@ local function start(hub)
       end
     end
     -- whatever its arms are doing, and the tool in its hand, from the first frame
-    B.try("dahood.ghost.mirror", ghostMirror, true)
+    B.try("dahood.ghost.mirror", F.ghostMirror, true)
     -- it is what you see of yourself now: the body visuals dress it, and the flight flies it
     B.selfBody = copy
     if B.Self and B.Self.refresh then B.Self.refresh() end
     if physics and B.Flight and B.Flight.attachTo then B.try("dahood.ghost.flight", B.Flight.attachTo, copy) end
   end
   -- which of its animations it is in
-  local function ghostPose(want, rate)
+  F.ghostPose = function(want, rate)
     local tracks = ghost.tracks
     if not tracks then return end
     local track = tracks[want] or tracks.idle
@@ -33769,7 +33782,7 @@ local function start(hub)
   -- direction for the real humanoid, pinned as it is. Walking: at the speed that is set, not into
   -- a wall, down a step or up one, off an edge into a fall, and Space jumps (as high as the game's
   -- own jump). Flying (if that is set): Space rises, Left Ctrl sinks, walls do not stop it.
-  local function ghostStep(dt)
+  F.ghostStep = function(dt)
     local root = ghost.root
     if not (ghost.model and ghost.model.Parent and root) then return end
     if ghost.physics then
@@ -33796,7 +33809,7 @@ local function start(hub)
       if flightState == "flying" or flightState == "landing" or flightState == "charging" then
         -- (the flight has it: it moves it and poses it)
         ghost.cframe = root.CFrame
-        B.try("dahood.ghost.mirror", ghostMirror)
+        B.try("dahood.ghost.mirror", F.ghostMirror)
         return
       end
       if real and mine then
@@ -33835,15 +33848,15 @@ local function start(hub)
       local state = mine and mine:GetState()
       local velocity = root.AssemblyLinearVelocity
       local flat = Vector3.new(velocity.X, 0, velocity.Z).Magnitude
-      if state == Enum.HumanoidStateType.Jumping then ghostPose("jump")
-      elseif state == Enum.HumanoidStateType.Freefall then ghostPose(velocity.Y > 8 and "jump" or "fall")
-      elseif state == Enum.HumanoidStateType.Climbing then ghostPose(ghost.tracks and ghost.tracks.climb and "climb" or "idle", math.clamp(math.abs(velocity.Y) / 10, 0.3, 1.5))
+      if state == Enum.HumanoidStateType.Jumping then F.ghostPose("jump")
+      elseif state == Enum.HumanoidStateType.Freefall then F.ghostPose(velocity.Y > 8 and "jump" or "fall")
+      elseif state == Enum.HumanoidStateType.Climbing then F.ghostPose(ghost.tracks and ghost.tracks.climb and "climb" or "idle", math.clamp(math.abs(velocity.Y) / 10, 0.3, 1.5))
       elseif flat > 0.6 then
         local run = flat >= 19 and ghost.tracks and ghost.tracks.run
-        ghostPose(run and "run" or "walk", math.clamp(flat / (run and 22 or 16), 0.5, 1.8))
-      else ghostPose("idle", 1) end
-      ghostSounds(state, flat)
-      B.try("dahood.ghost.mirror", ghostMirror)
+        F.ghostPose(run and "run" or "walk", math.clamp(flat / (run and 22 or 16), 0.5, 1.8))
+      else F.ghostPose("idle", 1) end
+      F.ghostSounds(state, flat)
+      B.try("dahood.ghost.mirror", F.ghostMirror)
       -- (fallen out of the world: back where the body stood)
       if home and root.Position.Y < home.Position.Y - 400 then
         root.CFrame = home
@@ -33868,7 +33881,7 @@ local function start(hub)
     -- (flying: the walking kind has a humanoid of its own, above. Space rises, Left Ctrl sinks, nothing stops it)
     local lift = typing and 0 or ((UIS:IsKeyDown(Enum.KeyCode.Space) and 1 or 0) - (UIS:IsKeyDown(Enum.KeyCode.LeftControl) and 1 or 0))
     position += (flat + Vector3.new(0, lift, 0)) * (speed * dt)
-    ghostPose(going and "walk" or "idle", going and math.clamp(speed / 16, 0.6, 1.6) or 1)
+    F.ghostPose(going and "walk" or "idle", going and math.clamp(speed / 16, 0.6, 1.6) or 1)
     -- it turns to the way it goes, quickly but not in one frame
     if going then
       local turn = facing:Lerp(flat.Unit, math.min(1, dt * 14))
@@ -33886,16 +33899,16 @@ local function start(hub)
     local me, root, humanoid = B.character(), B.root(), B.humanoid()
     if not (me and root and humanoid) or humanoid.Health <= 0 or not me:FindFirstChild("FULLY_LOADED_CHAR") then
       pin(nil)
-      setStatus("respawning")
+      F.setStatus("respawning")
       return
     end
     DH.steady(humanoid)
     if O.spam and home and (now - hideSince) % (O.spamAt + O.spamVoid) < O.spamAt then
       pin("spot", anchor())
-      setStatus("void spam")
+      F.setStatus("void spam")
     else
       pin("void")
-      setStatus(O.spam and "void spam (void)" or "hidden (void)")
+      F.setStatus(O.spam and "void spam (void)" or "hidden (void)")
     end
   end
 
@@ -34033,7 +34046,7 @@ local function start(hub)
   end
   -- A jump with nothing underfoot. The game counts jumps (five in a row and it writes 0 for a
   -- second and a half), and that holds here too.
-  local function airJump()
+  F.airJump = function()
     if not O.airJump or moving() or flying() then return end
     local humanoid = B.humanoid()
     if humanoid and humanoid.Health > 0 and humanoid.FloorMaterial == Enum.Material.Air then humanoid:ChangeState(Enum.HumanoidStateType.Jumping) end
@@ -34056,7 +34069,7 @@ local function start(hub)
     local me, root, humanoid = B.character(), B.root(), B.humanoid()
     if not (me and root and humanoid) or humanoid.Health <= 0 then return false, "You have no body just now." end
     if moving() then return false, "Switch the ragebot, Hide and the cash round off first: they are moving your body." end
-    if root.Anchored or flagOf(effectsOf(me), "K.O") then return false, "You are knocked: the server is holding your body." end
+    if root.Anchored or flagOf(F.effectsOf(me), "K.O") then return false, "You are knocked: the server is holding your body." end
     if humanoid.Sit then humanoid.Sit = false end
     root.CFrame = cframe
     root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
@@ -34088,7 +34101,7 @@ local function start(hub)
     local me, root, humanoid = B.character(), B.root(), B.humanoid()
     if not (me and root and humanoid) or humanoid.Health <= 0 then return false, "You have no body just now." end
     if moving() then return false, "Switch the ragebot, Hide and the cash round off first: they are moving your body." end
-    if root.Anchored or flagOf(effectsOf(me), "K.O") then return false, "You are knocked: the server is holding your body." end
+    if root.Anchored or flagOf(F.effectsOf(me), "K.O") then return false, "You are knocked: the server is holding your body." end
     local character = player.Character
     local theirs = character and character.Parent and character:FindFirstChild("HumanoidRootPart")
     if not theirs then return false, "They have no body just now." end
@@ -34116,7 +34129,7 @@ local function start(hub)
     local voidHeight = workspace.FallenPartsDestroyHeight
     pcall(function() workspace.FallenPartsDestroyHeight = -1e9 end)
     DH.flinging = true
-    setStatus("flinging: " .. player.Name)
+    F.setStatus("flinging: " .. player.Name)
     local function finish(why)
       if over then return end
       over = true
@@ -34156,7 +34169,7 @@ local function start(hub)
         pcall(function() workspace.FallenPartsDestroyHeight = voidHeight end)
         DH.flinging = false
         -- take the "flinging" line off the screen (it is only drawn again by the next status)
-        if DH.status and string.sub(DH.status, 1, 8) == "flinging" then setStatus(nil) end
+        if DH.status and string.sub(DH.status, 1, 8) == "flinging" then F.setStatus(nil) end
         if done then B.try("dahood.fling", done, why) end
       end)
     end
@@ -34183,7 +34196,7 @@ local function start(hub)
       local hum = body:FindFirstChildOfClass("Humanoid")
       local root = body:FindFirstChild("HumanoidRootPart")
       if hum and hum.Sit then return body:FindFirstChild("Head") or root end
-      if flagOf(effectsOf(body), "K.O") then return torsoOf(body) or root end
+      if flagOf(F.effectsOf(body), "K.O") then return torsoOf(body) or root end
       return root
     end
     local function target()
@@ -34364,7 +34377,7 @@ local function start(hub)
   -- over the nearest pad that sells it, where a click on it counts (inside 15 studs of its Head)
   function DH.goToPlace(item, at)
     local root = B.root()
-    local pad = type(item) == "string" and item ~= "" and findPad(item, root and root.Position) or nil
+    local pad = type(item) == "string" and item ~= "" and F.findPad(item, root and root.Position) or nil
     local head = pad and pad:FindFirstChild("Head")
     if not head then return false, "That pad is not on the map." end
     return hop(at or CFrame.new(head.Position + Vector3.new(0, 4, 0)))
@@ -34429,10 +34442,10 @@ local function start(hub)
   -- where it fell; and the next body, once it has loaded, is put there. Not while anything here is
   -- moving the body: the ragebot has its own place to go back to.
   local stoodAt, fellAt, fellAs = nil, nil, nil
-  local function goBack()
+  F.goBack = function()
     local me, root, humanoid = B.character(), B.root(), B.humanoid()
     if not (me and root and humanoid) then return end
-    local effects = effectsOf(me)
+    local effects = F.effectsOf(me)
     local down = humanoid.Health <= 0 or flagOf(effects, "Dead") or flagOf(effects, "K.O")
     if down then
       if stoodAt and not fellAt then fellAt, fellAs = stoodAt, me end
@@ -34454,7 +34467,7 @@ local function start(hub)
   end
 
   -- the body is about to be moved: remember where it stood
-  local function arm()
+  F.arm = function()
     local root = B.root()
     if not root then return false end
     if not moving() then
@@ -34472,7 +34485,7 @@ local function start(hub)
     return ghost.root.AssemblyLinearVelocity, ghost.subject.FloorMaterial ~= Enum.Material.Air
   end
   -- (carry, grounded: side.ghostGoing() of a copy already put away, coming back where it stood)
-  local function release(carry, grounded, force)
+  F.release = function(carry, grounded, force)
     -- (force: the hub is unloading. Whatever still has the body (the cash round, a shop run, target strafe) is going
     -- away with it, so the body is given back all the same: back home, solid, on its feet, the camera its own)
     if moving() and not force then return end
@@ -34484,7 +34497,7 @@ local function start(hub)
       home = ghost.cframe
       if carry == nil then carry, grounded = side.ghostGoing() end
     end
-    ghostOff()
+    F.ghostOff()
     local root, humanoid = B.root(), B.humanoid()
     -- Solid again, and on its feet. Measured live 2026-10-21 (ragebot on and off with H): the parts
     -- made not to collide stayed that way after it stopped (the humanoid does not put them back),
@@ -34505,7 +34518,7 @@ local function start(hub)
       humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
       local me = B.character()
       local state = humanoid:GetState()
-      if humanoid.Health > 0 and not flagOf(effectsOf(me), "K.O")
+      if humanoid.Health > 0 and not flagOf(F.effectsOf(me), "K.O")
         and (state == Enum.HumanoidStateType.FallingDown or state == Enum.HumanoidStateType.Ragdoll or state == Enum.HumanoidStateType.PlatformStanding) then
         humanoid.PlatformStand = false
         humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
@@ -34514,11 +34527,11 @@ local function start(hub)
       end
     end
     camera()
-    paintTint()
-    setStatus(nil)
+    F.paintTint()
+    F.setStatus(nil)
   end
-  local function enable()
-    if not (mainEvent() and arm()) then
+  F.enable = function()
+    if not (F.mainEvent() and F.arm()) then
       Window.toast({ title = "Ragebot needs a spawned character", icon = "triangle-alert", tone = "warn" })
       task.defer(function() Config.set("dahood.on", false) end)
       return
@@ -34527,11 +34540,11 @@ local function start(hub)
     table.clear(estimate); table.clear(failed); table.clear(fired); table.clear(trail)
     lastPlaced = nil
     -- (with the camera kept on the target the whole time there is nothing for a copy to do)
-    if O.ghost and O.view ~= "target" then ghostOn() else ghostOff() end
+    if O.ghost and O.view ~= "target" then F.ghostOn() else F.ghostOff() end
     DH.on = true
     camera()
-    paintTint()
-    setStatus("starting")
+    F.paintTint()
+    F.setStatus("starting")
   end
   -- ---------------------------------------------------------------- jobs
   -- One player, one goal, with the whole engine: "bring" (knocked, picked up, carried home), "kill"
@@ -34549,7 +34562,7 @@ local function start(hub)
     DH.job = { kind = kind, player = player, began = os.clock(), limit = opts.limit or 25, started = started, why = nil,
       dest = opts.dest, thenKill = opts.thenKill, label = opts.label, under = opts.under }
     if started then
-      enable()
+      F.enable()
       if not DH.on then DH.job = nil; return false, "You need a spawned character." end
     end
     DH.onJob:fire(DH.job)
@@ -34582,17 +34595,17 @@ local function start(hub)
     local goal = (job.dest and job.dest()) or home
     if not goal then job.done = true; return true end
     pin("spot", goal.Position, goal.Position + goal.LookVector * 3)
-    setStatus("bringing: " .. player.Name .. (job.dest and "" or " (home)"))
-    local settled = now - job.heldAt > 0.05 and settledFor(now) >= lag() + 0.12
+    F.setStatus("bringing: " .. player.Name .. (job.dest and "" or " (home)"))
+    local settled = now - job.heldAt > 0.05 and F.settledFor(now) >= lag() + 0.12
     -- They are put DOWN where they are brought to (home too: no G by hand), before the body goes back, or they would ride
     -- with it. "Grabbing" is a toggle, so it is only sent again once the server has had time to answer, and the job is done
     -- once they are seen free.
-    local load = loadOf(me)
+    local load = F.loadOf(me)
     if load ~= nil and load == player.Character then
       job.freeAt = nil
       if settled and now - (job.lastLet or -math.huge) > math.max(lag() + 0.3, 0.55) then
         job.lastLet, job.dropping = now, true
-        local remote = mainEvent()
+        local remote = F.mainEvent()
         if remote then remote:FireServer("Grabbing", false) end
       end
     elseif job.dropping then
@@ -34626,7 +34639,7 @@ local function start(hub)
     end
   end
   onKill:connect(function(player) if DH.job and DH.job.kind == "kill" and DH.job.player == player then DH.endJob("killed") end end)
-  local function disable()
+  F.disable = function()
     if not DH.on then return end
     if DH.job then
       local job = DH.job
@@ -34637,22 +34650,22 @@ local function start(hub)
     end
     DH.on = false
     DH.target, visit, limbo = nil, nil, nil
-    paintTint()
+    F.paintTint()
     if DH.hiding then
       pin("void")
-      if O.ghost then ghostOn() end
+      if O.ghost then F.ghostOn() end
     end
-    release()
+    F.release()
   end
-  local function hide(on)
+  F.hide = function(on)
     if on then
-      if not arm() then
+      if not F.arm() then
         Window.toast({ title = "Nothing to hide yet: no character", icon = "triangle-alert", tone = "warn" })
         task.defer(function() Config.set("dahood.hide", false) end)
         return
       end
       DH.hiding = true
-      if (O.ghost or DH.forceGhost) and not DH.on then ghostOn() end
+      if (O.ghost or DH.forceGhost) and not DH.on then F.ghostOn() end
       camera()
     elseif DH.hiding then
       DH.hiding = false
@@ -34662,11 +34675,11 @@ local function start(hub)
         home = ghost.cframe
         carry, grounded = side.ghostGoing()
       end
-      if not DH.cloning then ghostOff() end
-      release(carry, grounded)
+      if not DH.cloning then F.ghostOff() end
+      F.release(carry, grounded)
     end
   end
-  DH.enable, DH.disable, DH.hide = enable, disable, hide
+  DH.enable, DH.disable, DH.hide = F.enable, F.disable, F.hide
 
   -- ---------------------------------------------------------------- build
   strict = RaycastParams.new()
@@ -34750,10 +34763,10 @@ local function start(hub)
     if not moving() then side.showServer(os.clock()) end
   end, 8, "dahood.lineup")
 
-  Config.on("dahood.on", function(on) if on then enable() else disable() end end)
+  Config.on("dahood.on", function(on) if on then F.enable() else F.disable() end end)
   Config.on("dahood.hide", function(on)
     if not on and O.unsync then return end
-    hide(on)
+    F.hide(on)
   end)
   -- Desync (2026-10-30, the way Unnamed Enhancements shows it): the body goes off where nobody can
   -- get at it and you play its clone, the camera on the clone. The void and the ghost, in one switch,
@@ -34761,12 +34774,12 @@ local function start(hub)
   Config.on("dahood.unsync", function(on)
     DH.forceGhost = on == true
     if on then
-      if not DH.hiding then hide(true) elseif not ghost.model and not DH.on then ghostOn(); camera() end
+      if not DH.hiding then F.hide(true) elseif not ghost.model and not DH.on then F.ghostOn(); camera() end
     elseif DH.hiding and not O.hide then
-      hide(false)
+      F.hide(false)
     elseif DH.hiding and not O.ghost and not DH.on and not DH.cloning then
       -- (the void stays, without the clone that only Desync wanted)
-      ghostOff()
+      F.ghostOff()
       camera()
     end
   end)
@@ -34780,7 +34793,7 @@ local function start(hub)
       if not root then return nil end
       home = root.CFrame
       DH.cloning = true
-      ghostOn()
+      F.ghostOn()
       return ghost.model ~= nil
     end
     if not DH.cloning then return nil end
@@ -34788,29 +34801,28 @@ local function start(hub)
     local back = ghost.model and ghost.cframe or home
     if not (DH.on or DH.hiding) then
       home = back
-      ghostOff()
+      F.ghostOff()
     end
     return back
   end
   Config.on("dahood.ghost", function(on)
-    if on and (DH.hiding or DH.on) and not (DH.on and O.view == "target") then ghostOn()
-    elseif not on and not DH.cloning and not DH.forceGhost then ghostOff() end
+    if on and (DH.hiding or DH.on) and not (DH.on and O.view == "target") then F.ghostOn()
+    elseif not on and not DH.cloning and not DH.forceGhost then F.ghostOff() end
   end)
-  Config.on("dahood.ghostAlpha", function() if ghost.model then ghostOn(true) end end)
-  Config.on("dahood.ghostFly", function() if ghost.model then ghostOn(true) end end)
+  Config.on("dahood.ghostAlpha", function() if ghost.model then F.ghostOn(true) end end)
+  Config.on("dahood.ghostFly", function() if ghost.model then F.ghostOn(true) end end)
   Config.on("dahood.view", function(view)
     if not DH.on then return end
     if O.ghost and view ~= "target" then
-      if not ghost.model then ghostOn() end
+      if not ghost.model then F.ghostOn() end
     elseif not DH.hiding and not DH.cloning then
-      ghostOff()
+      F.ghostOff()
     end
   end)
   Config.on("dahood.stance", function() visit = nil end)
   Config.on("dahood.hudStatus", function() if statusLabel then statusLabel.Visible = DH.status ~= nil and O.hudStatus and moving() end end)
   Config.on("dahood.hudFeed", function(on) if feedFrame then feedFrame.Visible = on end end, true)
-  Config.on("dahood.tint", function() task.defer(paintTint) end)
-  Config.on("dahood.tintColor", function() task.defer(paintTint) end)
+  for _, id in ipairs({ "dahood.tint", "dahood.tintColor" }) do Config.on(id, function() task.defer(F.paintTint) end) end
   B.connect(RunService.Heartbeat, place, "dahood.place")
   -- Through walls: while the body is at a target (or a pad) nothing it touches pushes it off its
   -- place. Measured on 2026-10-15: put 4 over a knocked body lying inside a wall, the body was pushed
@@ -34836,9 +34848,9 @@ local function start(hub)
     onTargets:fire()
   end, "dahood.left")
   B.connect(RunService.Heartbeat, travel, "dahood.travel")
-  B.connect(RunService.Heartbeat, goBack, "dahood.back")
+  B.connect(RunService.Heartbeat, F.goBack, "dahood.back")
   B.connect(RunService.Stepped, spring, "dahood.spring")
-  B.connect(UIS.JumpRequest, airJump, "dahood.airjump")
+  B.connect(UIS.JumpRequest, F.airJump, "dahood.airjump")
   B.connect(UIS.JumpRequest, function()
     if not (ghost.model and ghost.physics) then return end
     ghost.jump = true
@@ -34853,7 +34865,7 @@ local function start(hub)
     onTargets:fire()
   end, "dahood.joined")
   -- what the server says back: a hit it counted, and whether it was the head
-  local remote = mainEvent()
+  local remote = F.mainEvent()
   if remote then
     B.connect(remote.OnClientEvent, function(kind, head)
       if kind ~= "HitMarker" then return end
@@ -34870,11 +34882,11 @@ local function start(hub)
   end
   B.onUnload:connect(function()
     DH.hiding = false
-    if DH.on then disable() end
+    if DH.on then F.disable() end
     -- (fix) the body given back even while the cash round, a shop run or target strafe has it: before, release() gave
     -- up on those, and a reload then left the body pinned, unclipped and off its feet, and the camera elsewhere
     DH.farming, DH.errand, DH.strafing = false, false, false
-    pcall(release, nil, nil, true)
+    pcall(F.release, nil, nil, true)
     -- the camera back to its owner, always (it could be left on the ragebot's focus part or a copy that goes now)
     watching = nil
     local view, mine = workspace.CurrentCamera, B.humanoid()
@@ -34884,7 +34896,7 @@ local function start(hub)
   -- every frame, before the body is placed: the game's own scripts hand the camera back to the
   -- character now and then, and one frame of the void on screen is one too many
   B.connect(RunService.RenderStepped, function(dt)
-    ghostStep(dt)
+    F.ghostStep(dt)
     camera()
   end, "dahood.camera")
   task.spawn(function()
@@ -34900,10 +34912,10 @@ local function start(hub)
     end
   end)
   -- what the other Da Hood files are built on
-  DH.api = { O = O, pin = pin, pinned = pinned, moving = moving, arm = arm, release = release, setStatus = setStatus, feed = feed, mainEvent = mainEvent,
-    effectsOf = effectsOf, flagOf = flagOf, torsoOf = torsoOf, numberOf = numberOf, armorOf = armorOf, cash = cash, reserve = reserve, myTool = myTool,
-    lag = lag, ping = ping, serverNow = serverNow, fired = fired, estimate = estimate, holding = holding, send = send, folder = folder, focus = focus,
-    strict = strict, gui = gui, GUN = GUN, home = function() return home end, camera = camera, clearLine = clearLine, paintTint = paintTint,
+  DH.api = { O = O, pin = pin, pinned = pinned, moving = moving, arm = F.arm, release = F.release, setStatus = F.setStatus, feed = feed, mainEvent = F.mainEvent,
+    effectsOf = F.effectsOf, flagOf = flagOf, torsoOf = torsoOf, numberOf = numberOf, armorOf = F.armorOf, cash = cash, reserve = reserve, myTool = F.myTool,
+    lag = lag, ping = ping, serverNow = F.serverNow, fired = fired, estimate = estimate, holding = holding, send = send, folder = folder, focus = focus,
+    strict = strict, gui = gui, GUN = GUN, home = function() return home end, camera = camera, clearLine = F.clearLine, paintTint = F.paintTint,
     engaged = engaged }
   DH.tuneStart()
   DH.autoTune.start()
@@ -35153,7 +35165,7 @@ local function unnamedTargets(box)
   -- Crew targets: paste a crew (group) id and press enter, and everyone in that crew is hunted, and so is anyone from it who joins
   -- later. Whoever is on the whitelist is left alone (the whitelist wins). Enter the same id again to stop (those already marked stay).
   -- A player is "in" a crew when the game's own crew value on them says so, or they are in the group of that id.
-  local function inCrew(player, id)
+  F.inCrew = function(player, id)
     local data = player:FindFirstChild("DataFolder")
     local info = data and data:FindFirstChild("Information")
     local value = info and info:FindFirstChild("Crew")
@@ -35164,26 +35176,26 @@ local function unnamedTargets(box)
   local hunted = {}
   for _, id in ipairs(Config.define("dahood.crewTarget", {})) do if type(id) == "number" then hunted[#hunted + 1] = id end end
   local huntLabel
-  local function showHunted()
+  F.showHunted = function()
     if not huntLabel then return end
     local parts = {}
     for _, id in ipairs(hunted) do parts[#parts + 1] = tostring(id) end
     huntLabel.set(#parts > 0 and ("target crews: " .. table.concat(parts, ", ")) or "target crews: --")
   end
-  local function saveHunted() Config.set("dahood.crewTarget", hunted); showHunted() end
+  F.saveHunted = function() Config.set("dahood.crewTarget", hunted); showHunted() end
   -- (marks one player if they are in a listed crew and not whitelisted; true when they got marked just now)
-  local function huntCheck(player, only)
+  F.huntCheck = function(player, only)
     if not (B.Roster and B.Roster.byPlayer[player]) or spared(player) or DH.isMarked(player) then return false end
     for _, id in ipairs(only and { only } or hunted) do
-      if inCrew(player, id) then DH.mark(player, true); return true end
+      if F.inCrew(player, id) then DH.mark(player, true); return true end
     end
     return false
   end
-  local function huntCrew(id)
+  F.huntCrew = function(id)
     task.spawn(B.safe("dahood.crewtarget", function()
       local added = 0
       for _, player in ipairs(others()) do
-        if huntCheck(player, id) then added = added + 1 end
+        if F.huntCheck(player, id) then added = added + 1 end
       end
       DH.onTargets:fire()
       B.Window.toast({ title = "Crew " .. id, text = added > 0 and (added .. " targeted") or "nobody new in this server is in it (anyone from it who joins is targeted)", icon = "crosshair" })
@@ -35191,7 +35203,7 @@ local function unnamedTargets(box)
   end
   local huntField = box:field("target crew id, then enter", nil)
   huntLabel = box:label("")
-  showHunted()
+  F.showHunted()
   if huntField and huntField.FocusLost then
     huntField.FocusLost:Connect(B.safe("dahood.crewtargetfield", function(enter)
       if not enter then return end
@@ -35200,10 +35212,10 @@ local function unnamedTargets(box)
       if not id then B.Window.toast({ title = "Crew id", text = "paste the number of the crew (its group id)", icon = "triangle-alert" }); return end
       local at = table.find(hunted, id)
       if at then
-        table.remove(hunted, at); saveHunted()
+        table.remove(hunted, at); F.saveHunted()
         B.Window.toast({ title = "Crew " .. id, text = "no longer targeted on join", icon = "crosshair" })
       else
-        hunted[#hunted + 1] = id; saveHunted(); huntCrew(id)
+        hunted[#hunted + 1] = id; F.saveHunted(); F.huntCrew(id)
       end
     end))
   end
@@ -35216,7 +35228,7 @@ local function unnamedTargets(box)
         task.wait(0.5)
       end
       player:WaitForChild("DataFolder", 6)
-      if player.Parent and huntCheck(player) then DH.onTargets:fire() end
+      if player.Parent and F.huntCheck(player) then DH.onTargets:fire() end
     end))
   end, "dahood.crewtarget.joined")
   local whitelist = box:multi({ label = "whitelist", options = {}, empty = "--", desc = "Never hunted by Everyone, nearby or revenge.", changed = function(list)
@@ -35233,36 +35245,38 @@ local function unnamedTargets(box)
   -- Crew whitelist: paste a crew (group) id and press enter, and everyone in that crew goes on the whitelist above, and so
   -- does anyone from it who joins later. Enter the same id again to stop (the ones already on the list stay on it).
   -- A player is "in" a crew when the game's own crew value on them says so, or they are in the group of that id.
-  local crewState = { ids = {}, seen = {}, label = nil }
-  crewState.saved = Config.define("dahood.crewWhite", {})
-  if type(crewState.saved) == "table" then
-    for _, id in ipairs(crewState.saved) do
+  local crews = {}
+  local savedCrews = Config.define("dahood.crewWhite", {})
+  local seenCrews = {}
+  if type(savedCrews) == "table" then
+    for _, id in ipairs(savedCrews) do
       id = tonumber(id)
-      if id and id > 0 and id % 1 == 0 and not crewState.seen[id] then
-        crewState.seen[id] = true
-        crewState.ids[#crewState.ids + 1] = id
+      if id and id > 0 and id % 1 == 0 and not seenCrews[id] then
+        seenCrews[id] = true
+        crews[#crews + 1] = id
       end
     end
   end
-  function crewState.show()
-    if not crewState.label then return end
+  local crewLabel
+  F.showCrews = function()
+    if not crewLabel then return end
     local parts = {}
-    for _, id in ipairs(crewState.ids) do parts[#parts + 1] = tostring(id) end
-    crewState.label.set(#parts > 0 and ("crews: " .. table.concat(parts, ", ")) or "crews: --")
+    for _, id in ipairs(crews) do parts[#parts + 1] = tostring(id) end
+    crewLabel.set(#parts > 0 and ("crews: " .. table.concat(parts, ", ")) or "crews: --")
   end
-  function crewState.save()
+  F.saveCrews = function()
     -- Copy the array and flush immediately so a quick re-execute/teleport cannot leave
     -- the debounced write pending. The IDs live in the active profile across executions.
-    Config.set("dahood.crewWhite", table.clone(crewState.ids))
+    Config.set("dahood.crewWhite", table.clone(crews))
     Config.flush()
-    crewState.show()
+    F.showCrews()
   end
   -- (whitelists one player if they are in any listed crew; true when they got whitelisted just now)
-  function crewState.check(player, only)
+  F.crewCheck = function(player, only)
     local entry = B.Roster and B.Roster.byPlayer[player]
     if not entry or spared(player) then return false end
-    for _, id in ipairs(only and { only } or crewState.ids) do
-      if inCrew(player, id) then
+    for _, id in ipairs(only and { only } or crews) do
+      if F.inCrew(player, id) then
         B.Roster.setFriend(entry, true)
         DH.mark(player, false)
         return true
@@ -35270,11 +35284,11 @@ local function unnamedTargets(box)
     end
     return false
   end
-  function crewState.add(id)
+  F.addCrew = function(id)
     task.spawn(B.safe("dahood.crewwhite", function()
       local added = 0
       for _, player in ipairs(others()) do
-        if crewState.check(player, id) then added = added + 1 end
+        if F.crewCheck(player, id) then added = added + 1 end
       end
       DH.onTargets:fire()
       B.Window.toast({ title = "Crew " .. id, text = added > 0 and (added .. " whitelisted") or "nobody in this server is in it right now (anyone from it who joins is whitelisted)", icon = "shield-check" })
@@ -35283,37 +35297,37 @@ local function unnamedTargets(box)
   -- Re-apply saved crew IDs to people already in the server after a re-execute too.
   -- PlayerAdded only covers people who arrive later; without this pass the IDs looked saved
   -- but their current members were not spared until they rejoined.
-  if #crewState.ids > 0 then
+  if #crews > 0 then
     task.spawn(B.safe("dahood.crewwhite.restore", function()
       for _, player in ipairs(others()) do
         if player.Parent then
           player:WaitForChild("DataFolder", 6)
-          crewState.check(player)
+          F.crewCheck(player)
         end
       end
       DH.onTargets:fire()
     end))
   end
-  crewState.field = box:field("crew id, then enter", nil)
-  crewState.label = box:label("")
-  crewState.show()
-  if crewState.field and crewState.field.FocusLost then
-    crewState.field.FocusLost:Connect(B.safe("dahood.crewfield", function(enter)
+  local crewField = box:field("crew id, then enter", nil)
+  crewLabel = box:label("")
+  F.showCrews()
+  if crewField and crewField.FocusLost then
+    crewField.FocusLost:Connect(B.safe("dahood.crewfield", function(enter)
       if not enter then return end
-      local id = tonumber(string.match(crewState.field.Text or "", "%d+"))
-      crewState.field.Text = ""
+      local id = tonumber(string.match(crewField.Text or "", "%d+"))
+      crewField.Text = ""
       if not id then B.Window.toast({ title = "Crew id", text = "paste the number of the crew (its group id)", icon = "triangle-alert" }); return end
-      local at = table.find(crewState.ids, id)
+      local at = table.find(crews, id)
       if at then
-        table.remove(crewState.ids, at); crewState.save()
+        table.remove(crews, at); F.saveCrews()
         B.Window.toast({ title = "Crew " .. id, text = "no longer whitelisted on join", icon = "shield" })
       else
-        crewState.ids[#crewState.ids + 1] = id; crewState.save(); crewState.add(id)
+        crews[#crews + 1] = id; F.saveCrews(); F.addCrew(id)
       end
     end))
   end
   B.connect(S.Players.PlayerAdded, function(player)
-    if #crewState.ids == 0 then return end
+    if #crews == 0 then return end
     task.spawn(B.safe("dahood.crewjoin", function()
       for _ = 1, 20 do
         if not player.Parent then return end
@@ -35321,7 +35335,7 @@ local function unnamedTargets(box)
         task.wait(0.5)
       end
       player:WaitForChild("DataFolder", 6)
-      if player.Parent and crewState.check(player) then DH.onTargets:fire() end
+      if player.Parent and F.crewCheck(player) then DH.onTargets:fire() end
     end))
   end, "dahood.crewwhite.joined")
   box:toggle({ id = "dahood.everyone", label = "Everyone", desc = "Every player but the whitelist." })
@@ -35346,9 +35360,9 @@ local function unnamedTargets(box)
       local entry = B.Roster and B.Roster.byPlayer[player]
       if entry and spared(player) then B.Roster.setFriend(entry, false) end
     end
-    table.clear(crews); saveCrews()
+    table.clear(crews); F.saveCrews()
     DH.onTargets:fire()
-  end }, { "clear targets", function() table.clear(hunted); saveHunted(); DH.clearMarks() end })
+  end }, { "clear targets", function() table.clear(hunted); F.saveHunted(); DH.clearMarks() end })
   box:pair({ "mark who you look at", function() DH.markLooked() end }, { "mark nearest", function() DH.markNearest() end })
   local status = box:label("")
   refresh = function()
@@ -35366,7 +35380,7 @@ local function unnamedTargets(box)
     local wanted = string.lower(search)
     if wanted ~= "" then
       for _, player in ipairs(list) do
-        if string.find(string.lower(player.Name), wanted, 1, true) or string.find(string.lower(player.DisplayName), wanted, 1, true) then found = player; break end
+        if string.find(string.lower(player.Name), F.wanted, 1, true) or string.find(string.lower(player.DisplayName), F.wanted, 1, true) then found = player; break end
       end
     end
     result.set(found and string.format("result: %s (%s)%s", found.Name, found.DisplayName, DH.isMarked(found) and "  marked" or (spared(found) and "  spared" or "")) or "result: --")
@@ -35401,12 +35415,12 @@ local function unnamedPlayers(box)
     end
     return nil
   end
-  local function relabel()
+  F.relabel = function()
     if not viewButton then return end
     local watched, who = DH.watching(), player()
     viewButton.label.Text = (watched and who == watched) and "unview" or "view"
   end
-  pick = box:dropdown({ label = "player", tip = "Who the buttons below act on.", options = { { 0, "--" } }, default = 0, changed = function(id) chosen = id; relabel() end })
+  pick = box:dropdown({ label = "player", tip = "Who the buttons below act on.", options = { { 0, "--" } }, default = 0, changed = function(id) chosen = id; F.relabel() end })
   box:field("search player...", function(text) search = text or ""; if refresh then refresh() end end)
   local function toast(ok, why, title, icon)
     if not ok then Window.toast({ title = title, text = why, icon = "triangle-alert", tone = "warn" }) end
@@ -35447,7 +35461,7 @@ local function unnamedPlayers(box)
     local choices, first, keepsChosen = {}, nil, false
     local wanted = string.lower(search)
     for _, other in ipairs(others()) do
-      if wanted == "" or string.find(string.lower(other.Name), wanted, 1, true) or string.find(string.lower(other.DisplayName), wanted, 1, true) then
+      if wanted == "" or string.find(string.lower(other.Name), F.wanted, 1, true) or string.find(string.lower(other.DisplayName), F.wanted, 1, true) then
         choices[#choices + 1] = { other.UserId, other.Name }
         first = first or other
         if other.UserId == chosen then keepsChosen = true end
@@ -35460,7 +35474,7 @@ local function unnamedPlayers(box)
     elseif #choices == 1 and choices[1][1] == 0 then pick.set(0) end
     local watched = DH.watching()
     line.set(watched and ("viewing " .. watched.Name) or "")
-    relabel()
+    F.relabel()
   end
   DH.onTargets:connect(function() refresh() end)
   DH.onWatch:connect(function() refresh() end)
@@ -35609,7 +35623,7 @@ local function ragebotPage(hub)
         local marked, others = 0, 0
         for index, player in ipairs(players) do
           if player ~= B.LP then others += 1 end
-          if player ~= B.LP and (wanted == "" or string.find(string.lower(player.Name), wanted, 1, true) or string.find(string.lower(player.DisplayName), wanted, 1, true)) then
+          if player ~= B.LP and (wanted == "" or string.find(string.lower(player.Name), F.wanted, 1, true) or string.find(string.lower(player.DisplayName), F.wanted, 1, true)) then
             shownNow[#shownNow + 1] = player
             local row = UI.frame(list, { Name = player.Name, Size = UDim2.new(1, 0, 0, 46), LayoutOrder = index })
             UI.frame(row, { Size = UDim2.new(1, -28, 0, 1), Position = UDim2.fromOffset(14, 0), Theme = { BackgroundColor3 = "ink", BackgroundTransparency = "strokeA" } })
@@ -35890,7 +35904,7 @@ local function playerPage(hub)
         local wanted = string.lower(searchBox.Text or "")
         local matches = 0
         for index, player in ipairs(players) do
-          if player ~= B.LP and (wanted == "" or string.find(string.lower(player.Name), wanted, 1, true) or string.find(string.lower(player.DisplayName), wanted, 1, true)) then
+          if player ~= B.LP and (wanted == "" or string.find(string.lower(player.Name), F.wanted, 1, true) or string.find(string.lower(player.DisplayName), F.wanted, 1, true)) then
             matches += 1
             local row = UI.frame(list, { Name = player.Name, Size = UDim2.new(1, 0, 0, 46), LayoutOrder = index })
             UI.frame(row, { Size = UDim2.new(1, -28, 0, 1), Position = UDim2.fromOffset(14, 0), Theme = { BackgroundColor3 = "ink", BackgroundTransparency = "strokeA" } })
