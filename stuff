@@ -2521,7 +2521,9 @@ function Config.listen()
     for _, id in ipairs(list) do
       local bind = binds[id]
       local panel = Config.holdPanels[id]
-      if actions[id] then
+      if B.Registry and not B.Registry.keyAllowed(id, B.Controls and B.Controls.bindables[id]) then
+        -- Ignore a saved bind belonging to a Universal page this game does not load.
+      elseif actions[id] then
         B.try("bind." .. id, actions[id])
         Config.ranAt[id] = os.clock()
         Config.actionRan:fire(id)
@@ -6128,6 +6130,19 @@ function Registry.keeps(name)
   local spec = Registry.active
   if not spec or spec.universal == nil or spec.universal == true then return true end
   return type(spec.universal) == "table" and table.find(spec.universal, name) ~= nil
+end
+-- Saved keybinds can outlive the Universal page they came from. Keep those bindings
+-- out of both the Keys UI and the input dispatcher when the active game excludes that page.
+function Registry.keyAllowed(id, entry)
+  local page = entry and entry.page
+  local pageId = page and page.id
+  if pageId and table.find({ "visuals", "combat", "movement", "players", "world" }, pageId) then
+    return Registry.keeps(pageId)
+  end
+  local prefix = type(id) == "string" and string.match(id, "^([^%.]+)%.") or nil
+  local owner = ({ esp = "visuals", aim = "combat", silent = "combat", move = "movement", players = "players", world = "world" })[prefix]
+  if owner then return Registry.keeps(owner) end
+  return true
 end
 
 function Registry.resolve()
@@ -20357,7 +20372,7 @@ end
 function Keys.on(key)
   local list = {}
   for id, bind in pairs(Config.binds) do
-    if bind.key == key then
+    if bind.key == key and (not B.Registry or B.Registry.keyAllowed(id, Controls.bindables[id])) then
       local label, kind, page = featureOf(id)
       list[#list + 1] = { id = id, label = label, kind = kind, page = page, mode = bind.mode, on = Config.get(id) == true or (kind == "button" and Config.isActive(id)) }
     end
@@ -20375,7 +20390,7 @@ function Keys.all()
   end
   local out = {}
   for id, bind in pairs(Config.binds) do
-    if bind.key then
+    if bind.key and (not B.Registry or B.Registry.keyAllowed(id, Controls.bindables[id])) then
       local label, kind, page = featureOf(id)
       out[#out + 1] = { id = id, key = bind.key, label = label, kind = kind, page = page, mode = bind.mode, on = Config.get(id) == true or (kind == "button" and Config.isActive(id)) }
     end
@@ -20431,7 +20446,7 @@ function Keys.pick(anchor, key)
   local list = {}
   for id, entry in pairs(Controls.bindables) do
     local bind = Config.bindOf(id)
-    if not (bind and bind.key == key) then
+    if (not B.Registry or B.Registry.keyAllowed(id, entry)) and not (bind and bind.key == key) then
       list[#list + 1] = { id = id, label = entry.label, page = entry.page and entry.page.title or "", key = bind and bind.key or nil }
     end
   end
