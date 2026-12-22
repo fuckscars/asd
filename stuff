@@ -2041,7 +2041,7 @@ function UI.setLetters(id)
   end
   -- what is on screen now: each text moved to its key's new face
   -- (the other looks keep their own letters, also where they draw on the HUD)
-  local function owns(item) return (B.Unnamed ~= nil and B.Unnamed.owns(item)) or (B.Novoline ~= nil and B.Novoline.owns(item)) or (B.Vaderpaste ~= nil and B.Vaderpaste.owns(item)) end
+  local function owns(item) return (B.Unnamed ~= nil and B.Unnamed.owns(item)) or (B.Novoline ~= nil and B.Novoline.owns(item)) or (B.Vaderpaste ~= nil and B.Vaderpaste.owns(item)) or (B.Atlanta ~= nil and B.Atlanta.owns(item)) end
   for _, gui in ipairs(B.screens or {}) do
     if gui.Parent and not gui:GetAttribute("OwnLetters") then
       for _, item in ipairs(gui:GetDescendants()) do
@@ -3913,6 +3913,7 @@ function Window.build()
         { label = "Unnamed menu", icon = "app-window", run = function() Config.set("app.gui", "unnamed") end },
         { label = "Novoline menu", icon = "layout-grid", run = function() Config.set("app.gui", "novoline") end },
         { label = "Vaderpaste menu", icon = "layout-dashboard", run = function() Config.set("app.gui", "vaderpaste") end },
+        { label = "Atlanta menu", icon = "layout-panel-top", run = function() Config.set("app.gui", "atlanta") end },
         "divider",
         { label = "Hide hub", icon = "eye-off", hint = Config.keyLabel(Config.get("app.key.menu")), run = function() Window.show(false) end },
         { label = "Unload Ecstasy", icon = "power", danger = true, run = function() B.unload() end },
@@ -4162,7 +4163,7 @@ function Window.toggle() Window.show(not Window.open) end
 -- any look of the hub is up: the Ecstasy window, the Unnamed menu (src/52) or the Novoline one (src/53)
 function Window.anyOpen()
   return Window.open or (B.Unnamed ~= nil and B.Unnamed.open == true) or (B.Novoline ~= nil and B.Novoline.open == true)
-    or (B.Vaderpaste ~= nil and B.Vaderpaste.open == true)
+    or (B.Vaderpaste ~= nil and B.Vaderpaste.open == true) or (B.Atlanta ~= nil and B.Atlanta.open == true)
 end
 -- a tab on screen in any look. (Live parts of a tab asked the Ecstasy window alone, and stood still
 -- in the other looks.)
@@ -4172,6 +4173,8 @@ function Window.showing(id)
   if unnamed ~= nil and unnamed.open == true and unnamed.current == id then return true end
   local vader = B.Vaderpaste
   if vader ~= nil and vader.open == true and vader.current == id then return true end
+  local atlanta = B.Atlanta
+  if atlanta ~= nil and atlanta.open == true and atlanta.current == id then return true end
   return novoline ~= nil and novoline.open == true and novoline.current == id
 end
 -- which look is in use, and opening or closing it (the menu key)
@@ -4180,17 +4183,20 @@ function Window.look()
   if look == "unnamed" and B.Unnamed then return "unnamed" end
   if look == "novoline" and B.Novoline then return "novoline" end
   if look == "vaderpaste" and B.Vaderpaste then return "vaderpaste" end
+  if look == "atlanta" and B.Atlanta then return "atlanta" end
   return "ecstasy"
 end
 function Window.showActive(on)
   local look = Window.look()
   if look == "unnamed" then B.Unnamed.show(on) elseif look == "novoline" then B.Novoline.show(on)
-  elseif look == "vaderpaste" then B.Vaderpaste.show(on) else Window.show(on) end
+  elseif look == "vaderpaste" then B.Vaderpaste.show(on)
+  elseif look == "atlanta" then B.Atlanta.show(on) else Window.show(on) end
 end
 function Window.toggleActive()
   local look = Window.look()
   if look == "unnamed" then B.Unnamed.toggle() elseif look == "novoline" then B.Novoline.toggle()
-  elseif look == "vaderpaste" then B.Vaderpaste.toggle() else Window.toggle() end
+  elseif look == "vaderpaste" then B.Vaderpaste.toggle()
+  elseif look == "atlanta" then B.Atlanta.toggle() else Window.toggle() end
 end
 
 -- ---------------------------------------------------------------- the look kit
@@ -6285,6 +6291,7 @@ function Hud.start()
     on = on and Config.get("app.island") ~= false and not (B.Unnamed and (B.Unnamed.active() or B.Unnamed.open))
       and not (B.Novoline and (B.Novoline.active() or B.Novoline.open))
       and not (B.Vaderpaste and (B.Vaderpaste.active() or B.Vaderpaste.open))
+      and not (B.Atlanta and (B.Atlanta.active() or B.Atlanta.open))
     if on == shown then return end
     shown = on
     if on then
@@ -6706,7 +6713,7 @@ do -- 13_picker.lua
 --  13 picker   the first launch: which look to open in
 --
 --  Every time the hub runs, once the intro is done, two cards fade in: Ecstasy
---  and Vaderpaste, each with a small drawing of what it looks
+--  Vaderpaste and Atlanta, each with a small drawing of what it looks
 --  like. A click (or 1, 2) opens that one. The last one picked is lit.
 --  Settings > Ask which menu at launch turns the question off.
 -- ============================================================================
@@ -6721,6 +6728,7 @@ local LOOKS = {
   { id = "ecstasy", name = "Ecstasy", line = "Glass, a sidebar, and motion everywhere.", accent = rgb(159, 140, 255) },
   -- (Novoline and Unnamed are left out of the question for now: they are not finished. Put their lines back to ask about them again)
   { id = "vaderpaste", name = "Vaderpaste", line = "Grey frames, a glowing line, tabs across the top.", accent = rgb(100, 100, 255) },
+  { id = "atlanta", name = "Atlanta", line = "Black frames, blue-grey gradient boxes, tabs across the top.", accent = rgb(96, 120, 190) },
 }
 
 local function frame(parent, props)
@@ -6851,8 +6859,42 @@ function DRAW.vaderpaste(box, accent)
   end
 end
 
+function DRAW.atlanta(box, accent)
+  local back = block(box, 0, 0, 196, 150, rgb(10, 10, 10), 0)
+  local edge = Instance.new("UIStroke")
+  edge.Color, edge.Transparency, edge.Thickness = rgb(45, 45, 45), 0, 1
+  edge.Parent = back
+  block(back, 0, 0, 196, 2, accent, 0)
+  local main = block(back, 4, 5, 188, 141, rgb(28, 28, 36), 0)
+  local line = Instance.new("UIStroke")
+  line.Color, line.Thickness = rgb(45, 45, 45), 1
+  line.Parent = main
+  for index = 1, 4 do
+    local on = index == 1
+    block(main, 6 + (index - 1) * 45, 6, 42, 9, on and rgb(40, 40, 52) or rgb(20, 20, 26), 0)
+    block(main, 12 + (index - 1) * 45, 9, 30, 3, INK, on and 0.35 or 0.7, 1)
+  end
+  for column = 0, 1 do
+    local x = 6 + column * 90
+    local section = block(main, x, 22, 84, 112, rgb(10, 10, 10), 0)
+    local inner = block(section, 1, 1, 82, 110, rgb(30, 30, 38), 0)
+    local rim = Instance.new("UIStroke")
+    rim.Color, rim.Thickness = rgb(45, 45, 45), 1
+    rim.Parent = inner
+    block(inner, 6, 4, 28, 4, INK, 0.5, 1)
+    for row = 1, 4 do
+      local ticked = (row + column) % 2 == 1
+      block(inner, 6, 8 + row * 12, 7, 7, ticked and accent or rgb(10, 10, 10), 0)
+      block(inner, 17, 9 + row * 12, 30 + (row * 9 + column * 7) % 22, 4, INK, 0.62, 1)
+    end
+    block(inner, 6, 70, 70, 6, rgb(10, 10, 10), 0)
+    block(inner, 6, 70, 24 + column * 16, 6, accent, 0)
+    block(inner, 6, 84, 70, 10, rgb(24, 24, 30), 0)
+  end
+end
+
 -- ---------------------------------------------------------------- the picker
--- done(look): look is "ecstasy", "novoline", "unnamed" or "vaderpaste"
+-- done(look): look is "ecstasy", "novoline", "unnamed", "vaderpaste" or "atlanta"
 function Picker.show(done)
   if Picker.active then return end
   Picker.active = true
@@ -13789,9 +13831,13 @@ B.pages[#B.pages + 1] = function()
 
   Window.page({ id = "players", title = "Players", icon = "users", group = GROUP, order = 240, build = function(page)
     page:custom(nil, function(frame)
-      local card = UI.surface(frame, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
-      UI.stroke(card, "ink", "strokeA")
-      local stack = UI.frame(card, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+      local atlanta = Window.look() == "atlanta"
+      -- Atlanta already supplies the surrounding black/grey panel. Do not nest the
+      -- Ecstasy surface inside it; let the roster use the panel directly.
+      local card = atlanta and frame or UI.surface(frame, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+      if not atlanta then UI.stroke(card, "ink", "strokeA") end
+      local stack = UI.frame(card, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 1 })
       UI.list(stack, "y", 0)
       local top = UI.frame(stack, { Size = UDim2.new(1, 0, 0, 52), LayoutOrder = 0 })
       local count = UI.text(top, "", "heading", "ink", { Position = UDim2.new(0, 16, 0.5, 0), AnchorPoint = Vector2.new(0, 0.5) })
@@ -13806,17 +13852,20 @@ B.pages[#B.pages + 1] = function()
       UI.pad(list, 0, 0, 6, 0)
       local rows = {}
       local shownOrder = ""
-      local function iconButton(parent, icon, x, tip, run)
-        local button = UI.frame(parent, { Name = "Action_" .. icon, Size = UDim2.fromOffset(30, 30), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, x, 0.5, 0), ZIndex = 6,
+      -- Atlanta-style player actions: compact text controls instead of icon-only buttons.
+      local function actionButton(parent, label, width, x, tip, run)
+        local button = UI.frame(parent, { Name = "Action_" .. label, Size = UDim2.fromOffset(width, 24),
+          AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, x, 0.5, 0), ZIndex = 6,
           Theme = { BackgroundColor3 = "ink" }, BackgroundTransparency = 1 })
         UI.corner(button, "rSmall")
-        local glyph = UI.icon(button, icon, 16, "sub", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+        local caption = UI.text(button, label, "caption", "sub", { Size = UDim2.fromScale(1, 1),
+          TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center, TextSize = 10.5 })
         local hit = UI.button(button, {
           hover = function(on) Motion.to(button, "BackgroundTransparency", on and T.fill2A or 1, "quick") end,
           click = function() UI.sfx("click", 0.6); run(button) end,
         })
         UI.tooltip(hit, tip)
-        return glyph, button
+        return caption, button
       end
       local function ordered()
         local entries = table.clone(Roster.list)
@@ -13837,44 +13886,50 @@ B.pages[#B.pages + 1] = function()
         table.clear(rows)
         local filter = string.lower(box.Text)
         local compact = Config.get("players.compact")
-        local height, face = compact and 40 or 54, compact and 26 or 34
+        local height = compact and 40 or 54
         local shown = 0
         local entries = ordered()
         shownOrder = signature(entries)
         for index, entry in ipairs(entries) do
           if filter == "" or string.find(string.lower(entry.display), filter, 1, true) or string.find(string.lower(entry.name), filter, 1, true) then
             shown += 1
-            local row = UI.frame(list, { Name = entry.name, Size = UDim2.new(1, 0, 0, height), LayoutOrder = index })
-            UI.frame(row, { Size = UDim2.new(1, -28, 0, 1), Position = UDim2.fromOffset(14, 0), Theme = { BackgroundColor3 = "ink", BackgroundTransparency = "strokeA" } })
-            local avatar = UI.new("ImageLabel", { Size = UDim2.fromOffset(face, face), Position = UDim2.new(0, 14, 0.5, 0), AnchorPoint = Vector2.new(0, 0.5), BackgroundTransparency = 0.9,
-              Theme = { BackgroundColor3 = "ink" }, Image = "rbxthumb://type=AvatarHeadShot&id=" .. entry.userId .. "&w=150&h=150", Parent = row })
-            UI.corner(avatar, true)
-            local left = face + 26
+            local row = UI.frame(list, { Name = entry.name, Size = UDim2.new(1, 0, 0, height), LayoutOrder = index,
+              BackgroundColor3 = atlanta and Color3.fromRGB(30, 30, 30) or Color3.new(1, 1, 1),
+              BackgroundTransparency = atlanta and 0.35 or 1 })
+            UI.frame(row, { Size = UDim2.new(1, -28, 0, 1), Position = UDim2.fromOffset(14, 0),
+              BackgroundColor3 = atlanta and Color3.fromRGB(65, 65, 65) or nil,
+              Theme = { BackgroundColor3 = "ink", BackgroundTransparency = "strokeA" } })
+            local face = UI.new("ImageLabel", { Size = UDim2.fromOffset(compact and 26 or 34, compact and 26 or 34),
+              Position = UDim2.new(0, 14, 0.5, 0), AnchorPoint = Vector2.new(0, 0.5), BackgroundTransparency = 0.9,
+              ImageTransparency = 0, Visible = true, ZIndex = 3,
+              Theme = { BackgroundColor3 = "ink" },
+              Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(entry.userId) .. "&w=150&h=150", Parent = row })
+            UI.corner(face, true)
+            local left = compact and 50 or 58
             local title = UI.text(row, entry.display, "label", "ink", { Position = compact and UDim2.new(0, left, 0.5, 0) or UDim2.fromOffset(left, 10),
-              AnchorPoint = compact and Vector2.new(0, 0.5) or Vector2.new(0, 0), Size = compact and UDim2.new(0.34, 0, 0, 18) or UDim2.new(1, -330, 0, 18),
+              AnchorPoint = compact and Vector2.new(0, 0.5) or Vector2.new(0, 0), Size = compact and UDim2.new(0.34, 0, 0, 18) or UDim2.new(1, -370, 0, 18),
               AutomaticSize = Enum.AutomaticSize.None, TextTruncate = Enum.TextTruncate.AtEnd })
             local sub = UI.text(row, "@" .. entry.name, "caption", "faint", { Position = compact and UDim2.new(0.34, left + 8, 0.5, 0) or UDim2.fromOffset(left, 29),
-              AnchorPoint = compact and Vector2.new(0, 0.5) or Vector2.new(0, 0), Size = compact and UDim2.new(0.66, -(left + 300), 0, 16) or UDim2.new(1, -330, 0, 16),
+              AnchorPoint = compact and Vector2.new(0, 0.5) or Vector2.new(0, 0), Size = compact and UDim2.new(0.66, -(left + 340), 0, 16) or UDim2.new(1, -370, 0, 16),
               AutomaticSize = Enum.AutomaticSize.None, TextTruncate = Enum.TextTruncate.AtEnd, TextSize = 11.5 })
             -- health, as a bar and a figure
             local health = UI.frame(row, { Name = "Health", Size = UDim2.fromOffset(46, 4), AnchorPoint = Vector2.new(1, 0.5),
-              Position = compact and UDim2.new(1, -236, 0.5, 0) or UDim2.new(1, -160, 0.5, 10),
+              Position = compact and UDim2.new(1, -198, 0.5, 0) or UDim2.new(1, -198, 0.5, 10),
               Theme = { BackgroundColor3 = "ink", BackgroundTransparency = "fill2A" } })
             UI.corner(health, true)
             local healthFill = UI.frame(health, { Name = "Fill", Size = UDim2.fromScale(0, 1), BackgroundTransparency = 0 })
             UI.corner(healthFill, true)
-            local distance = UI.text(row, "", "mono", "sub", { Name = "Distance", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -160, 0.5, compact and 0 or -7) })
-            local eye = iconButton(row, "eye", -118, "Watch", function() spectate(entry) end)
-            iconButton(row, "navigation", -84, "Teleport to", function()
+            local distance = UI.text(row, "", "mono", "sub", { Name = "Distance", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -198, 0.5, compact and 0 or -7) })
+            local watchText = actionButton(row, "Watch", 44, -144, "Watch this player", function() spectate(entry) end)
+            actionButton(row, "TP", 32, -108, "Teleport to this player", function()
               if entry.root then Move.start(); Move.teleport(landing(entry))
               else Window.toast({ title = entry.display .. " has no character right now", icon = "triangle-alert", tone = "warn" }) end
             end)
-            local star
-            star = iconButton(row, "star", -50, "Friend: skipped by aim, own colour in ESP", function()
+            local friendText = actionButton(row, "Friend", 48, -72, "Friend: skipped by aim, own colour in ESP", function()
               Roster.setFriend(entry, not Roster.isFriend(entry))
             end)
             -- the rest: marks, and what to copy
-            iconButton(row, "ellipsis", -16, "More", function(anchor)
+            actionButton(row, "More", 42, -8, "More player actions", function(anchor)
               local target, hidden = Roster.isTarget(entry), Roster.isHidden(entry)
               UI.menu(anchor, {
                 { label = target and "Remove the target mark" or "Mark as a target", icon = "crosshair", checked = target, run = function() Roster.setTarget(entry, not target) end },
@@ -13888,7 +13943,7 @@ B.pages[#B.pages + 1] = function()
                 end },
               }, { align = "right", width = 232 })
             end)
-            rows[#rows + 1] = { frame = row, entry = entry, distance = distance, sub = sub, eye = eye, star = star, title = title, health = healthFill }
+            rows[#rows + 1] = { frame = row, entry = entry, distance = distance, sub = sub, watchText = watchText, friendText = friendText, title = title, health = healthFill }
           end
         end
         count.Text = (#Roster.list == 0 and "No one else is here") or (shown .. (shown == 1 and " player" or " players"))
@@ -13920,14 +13975,209 @@ B.pages[#B.pages + 1] = function()
           local share = entry.alive and util.clamp01((entry.health or 0) / (entry.maxHealth or 100)) or 0
           row.health.Size = UDim2.fromScale(share, 1)
           row.health.BackgroundColor3 = Color3.fromHSV(0.33 * share, 0.78, 0.96)
-          Theme.bind(row.eye, "ImageColor3", spectating == entry and "accent" or "sub")
-          Theme.bind(row.star, "ImageColor3", Roster.isFriend(entry) and "ok" or "sub")
+          Theme.bind(row.watchText, "TextColor3", spectating == entry and "accent" or "sub")
+          Theme.bind(row.friendText, "TextColor3", Roster.isFriend(entry) and "ok" or "sub")
           Theme.bind(row.title, "TextColor3", Roster.isTarget(entry) and "bad" or (Roster.isHidden(entry) and "faint" or "ink"))
         end
         -- an order that depends on where people are goes stale: put it right when it has changed
         local sort = Config.get("players.sort")
         if (sort == "distance" or sort == "health") and not pending and signature(ordered()) ~= shownOrder then soon() end
       end, 3, "players.rows")
+    end, function(atlantaSection)
+      -- The alternate menu's own page and control builders render this list, not Ecstasy's widgets.
+      local style = Window.look()
+      atlantaSection:custom({ name = "NativePlayerRoster_" .. style, height = nil, build = function(root)
+        local V = (style == "vaderpaste" and B.Vaderpaste) or (style == "unnamed" and B.Unnamed) or B.Atlanta
+        local K, C = V.kit, V.C
+        -- The three alternate menus share the same roster layout, but keep their own palette.
+        if style == "unnamed" then
+          C = { panel = C.box, edge = C.edge, field = C.field, fieldHi = C.fieldHi,
+            bright = C.text, dim = C.dim, faint = C.faint }
+        end
+        -- Atlanta's default typeface is the tiny pixel Tahoma face. Keep the main
+        -- Atlanta menu font untouched, but use the bundled Inter face for this roster
+        -- so names, usernames, sort controls and actions are easier to read.
+        local font = (style == "atlanta" and B.F and B.F.text500) or K.font(false)
+        local function usePlayerFont()
+          if style ~= "atlanta" or not font or not root.Parent then return end
+          local function apply(item)
+            if item:IsA("TextLabel") or item:IsA("TextButton") or item:IsA("TextBox") then
+              item.FontFace = font
+            end
+          end
+          apply(root)
+          for _, item in ipairs(root:GetDescendants()) do apply(item) end
+        end
+        if style == "atlanta" and V.fontChanged then
+          V.fontChanged:connect(function()
+            if root.Parent then usePlayerFont() end
+          end)
+        end
+        local function make(class, parent, props)
+          local object = Instance.new(class)
+          if props then for key, value in pairs(props) do object[key] = value end end
+          object.Parent = parent
+          return object
+        end
+        local function label(parent, value, props, bold, size)
+          return K.text(parent, tostring(value or ""), props or {}, bold == true, size or 12)
+        end
+        root.BackgroundTransparency = 1
+        root.Size = UDim2.new(1, 0, 0, 0)
+        root.AutomaticSize = Enum.AutomaticSize.Y
+        make("UIListLayout", root, { FillDirection = Enum.FillDirection.Vertical, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 0) })
+
+        local header = make("Frame", root, { Name = "RosterHeader", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 40), LayoutOrder = 1 })
+        local count = label(header, "0 players", { Name = "Count", Position = UDim2.fromOffset(8, 10), Size = UDim2.new(0.35, -8, 0, 18),
+          TextColor3 = C.bright, TextTruncate = Enum.TextTruncate.AtEnd }, false, 12)
+        local search = K.entry(header, 12)
+        search.Name = "Filter"
+        search.AnchorPoint = Vector2.new(1, 0)
+        search.Position = UDim2.new(1, -8, 0, 5)
+        search.Size = UDim2.fromOffset(190, 25)
+        search.BackgroundTransparency = 0
+        search.BackgroundColor3 = C.field
+        search.BorderSizePixel = 1
+        search.BorderColor3 = C.edge
+        search.PlaceholderText = "Filter by name"
+        search.Text = ""
+        search.ClearTextOnFocus = false
+        search.ZIndex = 4
+
+        local sortRow = make("Frame", root, { Name = "SortRow", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 32), LayoutOrder = 2 })
+        label(sortRow, "Sort by", { Position = UDim2.fromOffset(8, 7), Size = UDim2.fromOffset(65, 18), TextColor3 = C.dim }, false, 11)
+        local sortBar = make("Frame", sortRow, { Name = "SortBar", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 3),
+          Size = UDim2.fromOffset(270, 25), BackgroundColor3 = C.field, BorderSizePixel = 1, BorderColor3 = C.edge })
+        local sortNames = { { "name", "Name" }, { "distance", "Nearest" }, { "team", "Team" }, { "health", "Health" } }
+        local sortButtons = {}
+        local function paintSort()
+          local active = Config.get("players.sort") or "name"
+          for _, item in ipairs(sortButtons) do
+            local selected = item.id == active
+            item.button.BackgroundColor3 = selected and C.fieldHi or C.field
+            item.button.TextColor3 = selected and C.bright or C.dim
+          end
+        end
+        for index, item in ipairs(sortNames) do
+          local button = make("TextButton", sortBar, { Name = "Sort_" .. item[1], AutoButtonColor = false, BorderSizePixel = 0,
+            BackgroundColor3 = C.field, Position = UDim2.new((index - 1) / 4, 0, 0, 0), Size = UDim2.new(0.25, 0, 1, 0),
+            Text = item[2], TextColor3 = C.dim, TextSize = 10, FontFace = font, ZIndex = 4 })
+          button.Activated:Connect(function() Config.set("players.sort", item[1]); paintSort() end)
+          sortButtons[#sortButtons + 1] = { id = item[1], button = button }
+        end
+        paintSort()
+        make("Frame", root, { Name = "HeaderRule", BorderSizePixel = 0, BackgroundColor3 = C.edge, BackgroundTransparency = 0.15,
+          Size = UDim2.new(1, -16, 0, 1), Position = UDim2.fromOffset(8, 0), LayoutOrder = 3 })
+
+        local listHolder = make("Frame", root, { Name = "RosterRows", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0),
+          AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 4 })
+        make("UIListLayout", listHolder, { FillDirection = Enum.FillDirection.Vertical, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 0) })
+        local rows, shownOrder = {}, ""
+        local function action(parent, title, width, right, callback)
+          local button = make("TextButton", parent, { Name = "Action_" .. title, AutoButtonColor = false, BorderSizePixel = 0,
+            BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, right, 0.5, 0),
+            Size = UDim2.fromOffset(width, 22), Text = title, TextColor3 = C.dim, TextSize = 10, FontFace = font, ZIndex = 6 })
+          button.MouseEnter:Connect(function() button.TextColor3 = C.bright end)
+          button.MouseLeave:Connect(function()
+            if button.Parent then button.TextColor3 = C.dim end
+          end)
+          button.Activated:Connect(B.safe("atlanta.players." .. title, function() callback(button) end))
+          return button
+        end
+        local function ordered()
+          local entries = table.clone(Roster.list)
+          local mine = B.root()
+          for _, entry in ipairs(entries) do
+            entry.away = (mine and entry.root) and (entry.root.Position - mine.Position).Magnitude or nil
+          end
+          table.sort(entries, SORTS[Config.get("players.sort")] or SORTS.name)
+          return entries
+        end
+        local function signature(entries)
+          local ids = {}
+          for index, entry in ipairs(entries) do ids[index] = entry.userId end
+          return table.concat(ids, ",")
+        end
+        local function rebuild()
+          for _, item in ipairs(rows) do if item.frame.Parent then item.frame:Destroy() end end
+          table.clear(rows)
+          local query = string.lower(search.Text or "")
+          local entries = ordered()
+          shownOrder = signature(entries)
+          local shownCount = 0
+          for index, entry in ipairs(entries) do
+            if query == "" or string.find(string.lower(entry.display), query, 1, true) or string.find(string.lower(entry.name), query, 1, true) then
+              shownCount += 1
+              local rowFrame = make("Frame", listHolder, { Name = "Player_" .. tostring(entry.userId), BackgroundColor3 = C.panel,
+                BackgroundTransparency = 0.12, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 54), LayoutOrder = index })
+              if index > 1 then make("Frame", rowFrame, { Name = "TopLine", BorderSizePixel = 0, BackgroundColor3 = C.edge,
+                BackgroundTransparency = 0.25, Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -16, 0, 1), ZIndex = 2 }) end
+              local avatar = make("ImageLabel", rowFrame, { Name = "Avatar", BackgroundColor3 = C.field, BackgroundTransparency = 0.1,
+                BorderSizePixel = 0, Position = UDim2.new(0, 8, 0.5, 0), AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.fromOffset(34, 34),
+                Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(entry.userId) .. "&w=150&h=150", ZIndex = 3 })
+              make("UICorner", avatar, { CornerRadius = UDim.new(0, 3) })
+              local titleLabel = label(rowFrame, entry.display, { Name = "DisplayName", Position = UDim2.fromOffset(50, 10),
+                Size = UDim2.new(1, -370, 0, 16), TextColor3 = C.bright, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, false, 12)
+              local sub = label(rowFrame, "@" .. entry.name, { Name = "Username", Position = UDim2.fromOffset(50, 29),
+                Size = UDim2.new(1, -370, 0, 14), TextColor3 = C.faint, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, false, 10)
+              local distance = label(rowFrame, "—", { Name = "Distance", AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -188, 0.5, -7), Size = UDim2.fromOffset(56, 14), TextXAlignment = Enum.TextXAlignment.Right,
+                TextColor3 = C.dim, ZIndex = 4 }, false, 10)
+              local health = make("Frame", rowFrame, { Name = "Health", AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -188, 0.5, 10), Size = UDim2.fromOffset(46, 4), BackgroundColor3 = C.fieldHi, BorderSizePixel = 0, ZIndex = 3 })
+              local fill = make("Frame", health, { Name = "Fill", Size = UDim2.fromScale(0, 1), BackgroundColor3 = Color3.fromRGB(65, 220, 85), BorderSizePixel = 0, ZIndex = 4 })
+              local watch = action(rowFrame, "Watch", 40, -138, function() spectate(entry) end)
+              action(rowFrame, "TP", 28, -102, function()
+                if entry.root then Move.start(); Move.teleport(landing(entry))
+                else Window.toast({ title = entry.display .. " has no character right now", icon = "triangle-alert", tone = "warn" }) end
+              end)
+              local friend = action(rowFrame, "Friend", 48, -54, function() Roster.setFriend(entry, not Roster.isFriend(entry)) end)
+              action(rowFrame, "More", 42, -5, function(anchor)
+                Window.activeKit().menu(anchor, {
+                  { label = Roster.isTarget(entry) and "Remove the target mark" or "Mark as a target", checked = Roster.isTarget(entry), run = function() Roster.setTarget(entry, not Roster.isTarget(entry)) end },
+                  { label = Roster.isHidden(entry) and "Show in ESP and aim again" or "Hide from ESP and aim", checked = Roster.isHidden(entry), run = function() Roster.setHidden(entry, not Roster.isHidden(entry)) end },
+                  { label = "Copy username", run = function() Window.toast(B.clipboard(entry.name) and { title = "Copied @" .. entry.name, icon = "clipboard", tone = "ok" } or { title = "No clipboard access", icon = "triangle-alert", tone = "warn" }) end },
+                  { label = "Copy user ID", run = function() Window.toast(B.clipboard(tostring(entry.userId)) and { title = "Copied " .. entry.userId, icon = "clipboard", tone = "ok" } or { title = "No clipboard access", icon = "triangle-alert", tone = "warn" }) end },
+                })
+              end)
+              rows[#rows + 1] = { frame = rowFrame, entry = entry, title = titleLabel, sub = sub, distance = distance, health = fill, watch = watch, friend = friend }
+            end
+          end
+          count.Text = (#Roster.list == 0 and "No one else is here") or (shownCount .. (shownCount == 1 and " player" or " players"))
+          if shownCount == 0 and #Roster.list > 0 then count.Text = "No matching players" end
+          usePlayerFont()
+        end
+        local pending = false
+        local function soon()
+          if pending then return end
+          pending = true
+          task.delay(0.12, function() pending = false; if root.Parent then rebuild() end end)
+        end
+        search:GetPropertyChangedSignal("Text"):Connect(soon)
+        Config.on("players.sort", function() if root.Parent then paintSort(); soon() end end)
+        Config.on("players.compact", soon)
+        Roster.changed:connect(soon)
+        rebuild()
+        Motion.every(function()
+          if not (root.Parent and Window.showing("players")) then return end
+          local mine = B.root()
+          for _, item in ipairs(rows) do
+            local entry = item.entry
+            local team = entry.player.Team
+            item.distance.Text = (mine and entry.root) and (util.studs((entry.root.Position - mine.Position).Magnitude) .. " st") or "—"
+            item.sub.Text = "@" .. entry.name .. (team and ("  ·  " .. team.Name) or "") .. (entry.alive and "" or "  ·  down")
+              .. (Roster.isTarget(entry) and "  ·  target" or "") .. (Roster.isHidden(entry) and "  ·  hidden" or "")
+            local share = entry.alive and util.clamp01((entry.health or 0) / (entry.maxHealth or 100)) or 0
+            item.health.Size = UDim2.fromScale(share, 1)
+            item.health.BackgroundColor3 = Color3.fromHSV(0.33 * share, 0.78, 0.96)
+            item.watch.TextColor3 = spectating == entry and C.bright or C.dim
+            item.friend.TextColor3 = Roster.isFriend(entry) and Color3.fromRGB(90, 220, 120) or C.dim
+            item.title.TextColor3 = Roster.isTarget(entry) and Color3.fromRGB(225, 100, 100) or (Roster.isHidden(entry) and C.faint or C.bright)
+          end
+          local sort = Config.get("players.sort")
+          if (sort == "distance" or sort == "health") and signature(ordered()) ~= shownOrder then soon() end
+        end, 3, "atlanta.players.rows")
+      end })
     end)
 
     local tp = page:section({ title = "Teleporting to someone", icon = "navigation", column = 1 })
@@ -16648,6 +16898,7 @@ function Music.openTab()
   if look == "unnamed" and B.Unnamed and B.Unnamed.go then B.Unnamed.go("music")
   elseif look == "novoline" and B.Novoline and B.Novoline.go then B.Novoline.go("music")
   elseif look == "vaderpaste" and B.Vaderpaste and B.Vaderpaste.go then B.Vaderpaste.go("music")
+  elseif look == "atlanta" and B.Atlanta and B.Atlanta.go then B.Atlanta.go("music")
   else Window.go("music") end
 end
 
@@ -16754,14 +17005,14 @@ local function circle(parent, name, size, kit, run, main, tip, glassy)
   local filled = main == true
   -- (glass: the player's own buttons in the Ecstasy look, each a little disc of it)
   glassy = glassy == true and kit.look == "ecstasy"
-  if not (kit.look == "unnamed" or kit.look == "vaderpaste") then round(disc, true) end
+  if not (kit.look == "unnamed" or (kit.look == "vaderpaste" or kit.look == "atlanta")) then round(disc, true) end
   local function rest()
     if filled then kit.fill(disc, "accent")
     elseif glassy then glass(disc, kit, 0.75)
     else kit.clear(disc) end
   end
   rest()
-  if (kit.look == "unnamed" or kit.look == "vaderpaste") and filled then kit.outline(disc) end
+  if (kit.look == "unnamed" or (kit.look == "vaderpaste" or kit.look == "atlanta")) and filled then kit.outline(disc) end
   if glassy and filled then
     -- the main one: the accent, lit from above, and glowing under itself
     local gloss = Instance.new("UIGradient")
@@ -16804,7 +17055,7 @@ local function cover(parent, kit, size, props)
   image.ScaleType = Enum.ScaleType.Crop
   kit.fill(image, "field")
   for key, value in pairs(props or {}) do image[key] = value end
-  if (kit.look == "unnamed" or kit.look == "vaderpaste") then kit.outline(image) else round(image, math.max(6, math.floor(size * 0.12))) end
+  if (kit.look == "unnamed" or (kit.look == "vaderpaste" or kit.look == "atlanta")) then kit.outline(image) else round(image, math.max(6, math.floor(size * 0.12))) end
   image.Parent = parent
   local placeholder = icon(image, "music", math.floor(size * 0.38), kit, "faint", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
     ZIndex = image.ZIndex })
@@ -16875,7 +17126,7 @@ function Music.viewPlayer(holder, shown)
   local kit = Window.kit(holder)
   local L = life(holder)
   shown = shown or function() return Window.showing("music") end
-  local square = (kit.look == "unnamed" or kit.look == "vaderpaste")
+  local square = (kit.look == "unnamed" or (kit.look == "vaderpaste" or kit.look == "atlanta"))
   local coverSize = square and 112 or 148
   local deckFrame = frame(holder, { Name = "Deck", Size = UDim2.fromScale(1, 1), ClipsDescendants = true })
   -- (the Ecstasy look: the deck is a pane of glass, with a reflection crossing it now and then while it plays)
@@ -17109,7 +17360,7 @@ function Music.viewCompact(holder, shown)
   local kit = Window.kit(holder)
   local L = life(holder)
   shown = shown or function() return true end
-  local square = (kit.look == "unnamed" or kit.look == "vaderpaste")
+  local square = (kit.look == "unnamed" or (kit.look == "vaderpaste" or kit.look == "atlanta"))
   local art = cover(holder, kit, 84, { Position = UDim2.fromOffset(12, 6), ZIndex = 5 })
   local x = 110
   local title = marquee(holder, kit, { Position = UDim2.fromOffset(x, 10), Size = UDim2.new(1, -(x + 12), 0, kit.size + 6), ZIndex = 5 }, true, kit.size + 1)
@@ -17183,7 +17434,7 @@ end
 
 -- One line of a track list: cover, names, length, buttons.
 local function trackRow(list, track, order, kit, actions)
-  local square = (kit.look == "unnamed" or kit.look == "vaderpaste")
+  local square = (kit.look == "unnamed" or (kit.look == "vaderpaste" or kit.look == "atlanta"))
   local height = square and 36 or 48
   local row = frame(list, { Name = "Track", Size = UDim2.new(1, -4, 0, height), LayoutOrder = order })
   if not square then round(row, 10) end
@@ -17287,7 +17538,7 @@ local SOURCES = { { "sc", "SoundCloud" }, { "au", "Audius" }, { "files", "Your f
 function Music.viewSearch(holder)
   local kit = Window.kit(holder)
   local L = life(holder)
-  local square = (kit.look == "unnamed" or kit.look == "vaderpaste")
+  local square = (kit.look == "unnamed" or (kit.look == "vaderpaste" or kit.look == "atlanta"))
   local tabs = frame(holder, { Name = "Sources", Size = UDim2.new(1, 0, 0, 30) })
   local tabLayout = Instance.new("UIListLayout")
   tabLayout.FillDirection, tabLayout.Padding, tabLayout.SortOrder = Enum.FillDirection.Horizontal, UDim.new(0, 6), Enum.SortOrder.LayoutOrder
@@ -17430,7 +17681,7 @@ end
 function Music.viewPlaylists(holder)
   local kit = Window.kit(holder)
   local L = life(holder)
-  local square = (kit.look == "unnamed" or kit.look == "vaderpaste")
+  local square = (kit.look == "unnamed" or (kit.look == "vaderpaste" or kit.look == "atlanta"))
   local field = frame(holder, { Name = "New", Size = UDim2.new(1, 0, 0, 30) })
   kit.fill(field, "field")
   if square then kit.outline(field) else round(field, 9) end
@@ -19350,7 +19601,7 @@ function Island.start()
     rowLook = kit.look
     row = Island.row(pill, { font = kit.font(true), size = 14, z = 21, accent = function() return Card.wordColor(kitAccent(kit)) end })
     local corner = pill:FindFirstChildOfClass("UICorner")
-    if corner then corner.CornerRadius = (kit.look == "unnamed" or kit.look == "vaderpaste") and UDim.new(0, 0) or UDim.new(1, 0) end
+    if corner then corner.CornerRadius = (kit.look == "unnamed" or (kit.look == "vaderpaste" or kit.look == "atlanta")) and UDim.new(0, 0) or UDim.new(1, 0) end
   end
   build()
   hit(pill, 30).Activated:Connect(B.safe("music.island", function() Music.openTab() end))
@@ -19478,7 +19729,7 @@ local function build()
     if child:IsA("GuiObject") then child:Destroy() end
   end
   local kit = Window.activeKit()
-  local square = (kit.look == "unnamed" or kit.look == "vaderpaste")
+  local square = (kit.look == "unnamed" or (kit.look == "vaderpaste" or kit.look == "atlanta"))
   local bold, regular = kit.font(true), kit.font(false)
   parts = { kit = kit, square = square, font = regular, bold = bold, look = kit.look }
   -- the card: the cover's colour, darker toward the bottom
@@ -20103,8 +20354,8 @@ end
 B.pages[#B.pages + 1] = function()
   Window.page({ id = "settings", title = "Settings", icon = "settings", group = "Hub", order = 900, eyebrow = "Make it yours", build = function(page)
     local look = page:section({ title = "Appearance", icon = "palette", desc = "Changes apply live." })
-    look:dropdown({ id = "app.gui", label = "Menu style", desc = "Ecstasy, the old dark menu, Novoline's dock, or vaderpaste.",
-      options = { { "ecstasy", "Ecstasy" }, { "unnamed", "Unnamed" }, { "novoline", "Novoline" }, { "vaderpaste", "Vaderpaste" } } })
+    look:dropdown({ id = "app.gui", label = "Menu style", desc = "Ecstasy, the old dark menu, Novoline's dock, vaderpaste or Atlanta.",
+      options = { { "ecstasy", "Ecstasy" }, { "unnamed", "Unnamed" }, { "novoline", "Novoline" }, { "vaderpaste", "Vaderpaste" }, { "atlanta", "Atlanta" } } })
     look:toggle({ id = "app.gameVisuals", label = "Own visuals per game", desc = "A game with its own tabs (Da Hood) keeps its ESP and Visuals settings apart from Universal's. Takes effect the next time the hub starts.", bindable = false })
     look:toggle({ id = "app.askLook", label = "Ask which menu at launch", desc = "Every time the hub runs, pick the menu first. Off: opens the last one used.", bindable = false })
     do
@@ -20137,6 +20388,14 @@ B.pages[#B.pages + 1] = function()
       look:dropdown({ id = "app.vader.font", label = "Vaderpaste font", desc = "Its letters, and its key list's.", options = faces })
       look:slider({ id = "app.vader.textSize", label = "Vaderpaste text size", tip = "Text size in the vaderpaste look.", min = 80, max = 130, step = 5, suffix = "%" })
       look:toggle({ id = "app.vader.watermark", label = "Vaderpaste watermark", desc = "Name, game, fps, ping and time, top left.", bindable = false })
+    end
+    if B.Atlanta then
+      look:color({ id = "app.atlanta.accent", label = "Atlanta colour", desc = "The accent line, its glow, ticks and bars." })
+      local faces = {}
+      for _, spec in ipairs(B.Atlanta.FONTS) do faces[#faces + 1] = { spec[1], spec[2] } end
+      look:dropdown({ id = "app.atlanta.font", label = "Atlanta font", desc = "Its letters, and its key list's.", options = faces })
+      look:slider({ id = "app.atlanta.textSize", label = "Atlanta text size", tip = "Text size in the Atlanta look.", min = 80, max = 130, step = 5, suffix = "%" })
+      look:toggle({ id = "app.atlanta.watermark", label = "Atlanta watermark", desc = "Name, game, fps, ping and time, top left.", bindable = false })
     end
     look:segmented({ id = "app.scheme", label = "Scheme", tip = "Dark, light or midnight.", options = { { "dark", "Graphite" }, { "midnight", "Midnight" }, { "light", "Porcelain" } }, width = 232 })
     look:custom({ height = 46, name = "Accent", build = accentPicker, ecstasyOnly = true })   -- (vaderpaste has its own colour above)
@@ -20753,6 +21012,7 @@ function Keys.hud()
     if B.Novoline ~= nil and B.Novoline.keyPanel ~= nil and B.Novoline.active() then return "novoline" end
     if B.Unnamed ~= nil and B.Unnamed.keyPanel ~= nil and B.Unnamed.active() then return "unnamed" end
     if B.Vaderpaste ~= nil and B.Vaderpaste.keyPanel ~= nil and B.Vaderpaste.active() then return "vaderpaste" end
+    if B.Atlanta ~= nil and B.Atlanta.keyPanel ~= nil and B.Atlanta.active() then return "atlanta" end
     return "ecstasy"
   end
   local function dress()
@@ -20761,6 +21021,7 @@ function Keys.hud()
     if style == "unnamed" then panel = B.Unnamed.keyPanel(holder)
     elseif style == "novoline" then panel = B.Novoline.keyPanel(holder)
     elseif style == "vaderpaste" then panel = B.Vaderpaste.keyPanel(holder)
+    elseif style == "atlanta" then panel = B.Atlanta.keyPanel(holder)
     else panel = Keys.ecstasyPanel(holder) end
   end
   dress()
@@ -20795,6 +21056,7 @@ function Keys.hud()
     if lookNow() ~= style then dress() end
     sizer.Scale = (style == "unnamed" and B.Unnamed.scaleNow and B.Unnamed.scaleNow())
       or (style == "vaderpaste" and B.Vaderpaste.scaleNow and B.Vaderpaste.scaleNow())
+      or (style == "atlanta" and B.Atlanta.scaleNow and B.Atlanta.scaleNow())
       or (style == "novoline" and B.Novoline.scaleNow and math.clamp(B.Novoline.scaleNow(), 0.7, 1.2)) or Window.scale or 1
     local binds = Keys.all()
     local moving = unlocked()
@@ -22224,7 +22486,7 @@ function U.start()
     else
       U.show(false)
       -- (the Novoline and vaderpaste looks open themselves: src/53, src/54)
-      local own = (look == "novoline" and B.Novoline) or (look == "vaderpaste" and B.Vaderpaste)
+      local own = (look == "novoline" and B.Novoline) or (look == "vaderpaste" and B.Vaderpaste) or (look == "atlanta" and B.Atlanta)
       if not own then Window.show(true) end
     end
     U.watermark()
@@ -23928,6 +24190,7 @@ local function looksMenu(anchor)
     { label = "Unnamed look", icon = "app-window", run = function() Config.set("app.gui", "unnamed") end },
     { label = "Novoline look", icon = "layout-grid", checked = true, run = function() end },
     { label = "Vaderpaste look", icon = "layout-dashboard", run = function() Config.set("app.gui", "vaderpaste") end },
+    { label = "Atlanta look", icon = "layout-panel-top", run = function() Config.set("app.gui", "atlanta") end },
     "divider",
     { label = "Settings", icon = "settings", run = function() N.go("settings") end },
     { label = "Keys", icon = "keyboard", run = function() N.go("keys") end },
@@ -26246,7 +26509,7 @@ function V.build()
   swapHit.MouseLeave:Connect(function() swap.BackgroundColor3 = C.field end)
   swapHit.Activated:Connect(B.safe("vader.swap", function()
     if popup and popup.anchor == swapOuter then closePopup(); return end
-    local looks = { { "ecstasy", "ecstasy" }, { "unnamed", "unnamed" }, { "novoline", "novoline" }, { "vaderpaste", "vaderpaste" } }
+    local looks = { { "ecstasy", "ecstasy" }, { "vaderpaste", "vaderpaste" }, { "atlanta", "atlanta" } }
     local items = {}
     for index, look in ipairs(looks) do items[index] = { look[2], look[1] == "vaderpaste" } end
     items[#items + 1] = { "hide menu", false }
@@ -26687,6 +26950,1718 @@ function V.start()
   Config.on("app.vader.textSize", refont)
   Motion.every(sweepTyped, 0.1, "vader.sweep")
   Config.on("app.vader.watermark", function() V.watermark() end)
+  Config.on("app.island", function() V.watermark() end)
+  -- a tab added or taken away later (a game's tabs) shows up here as well
+  local rebuildNav = Window.rebuildNav
+  Window.rebuildNav = function(...)
+    rebuildNav(...)
+    if V.built then V.rebuildTabs() end
+  end
+end
+end
+do -- 55_atlanta.lua
+-- ============================================================================
+--  55 atlanta  the fifth look: drawn after the Atlanta UI
+--              (github.com/i77lhm/Libraries, Atlanta/Library.lua)
+--
+--  The same tabs and the same settings as the Ecstasy window, drawn the way the
+--  Atlanta library draws them: a black frame with a thin grey line inside it, a
+--  blue-grey accent line and its glow along the top, the tabs across the top, boxes
+--  on a dark blue-grey gradient with their names on the top edge, small squares to
+--  tick, a bar for a number and a drop list for a choice. Every control here is
+--  bound to the very flag its Ecstasy twin is (Config), so configs, profiles, the
+--  share code and every key are one and the same in all the looks. A toggle's own
+--  options show under it while it is on.
+--
+--  Pick it in the picker at launch, in Settings > Menu style, or from the menu of
+--  any other look.
+-- ============================================================================
+local S, util, Motion, UI, Config, Window, Controls = B.S, B.util, B.Motion, B.UI, B.Config, B.Window, B.Controls
+local UIS = S.UserInputService
+local V = { open = false, built = false, pages = {}, tabs = {} }
+B.Atlanta = V
+
+local function rgb(r, g, b) return Color3.fromRGB(r, g, b) end
+-- atlanta's own colours (library.lua): the frame, the black and the two greys of every edge,
+-- the panel, the fields, and its two text greys
+local C = {
+  outer = rgb(45, 45, 45), black = rgb(10, 10, 10), inline = rgb(10, 10, 10), rim = rgb(45, 45, 45),
+  deep = rgb(20, 20, 20), edge = rgb(45, 45, 45), panel = rgb(30, 30, 30),
+  field = rgb(25, 25, 25), fieldHi = rgb(42, 42, 42), text = rgb(180, 180, 180), bright = rgb(235, 235, 235),
+  dim = rgb(120, 120, 120), faint = rgb(85, 85, 85),
+}
+V.C = C
+local ACCENT = rgb(96, 120, 190)
+local GLOW = "rbxassetid://18245826428"     -- the soft square atlanta puts round everything lit
+local W, H = 604, 628                       -- design pixels (atlanta's own is 500 x 650, a tall window)
+local FONT, BOLD
+
+-- ---------------------------------------------------------------- the letters
+-- atlanta's own letters: fs-tahoma-8px, a pixel Tahoma, drawn at size 12. Fetched once the way the
+-- library does it (written to Ecstasy/fonts, registered as a family); without it, Proggy stands in.
+local TAHOMA_URL = "https://github.com/i77lhm/storage/raw/refs/heads/main/fonts/fs-tahoma-8px.ttf"
+local tahomaFace
+local function tahoma()
+  if tahomaFace ~= nil then return tahomaFace or nil end
+  tahomaFace = false
+  local fs = B.fs
+  if not (fs and fs.ok and type(getcustomasset) == "function") then return nil end
+  pcall(function()
+    local ttf = fs.path("fonts/fs-tahoma-8px.ttf")
+    local data = fs.exists(ttf) and fs.read(ttf) or nil
+    if not data or #data < 1000 then
+      data = game:HttpGet(TAHOMA_URL)
+      if type(data) ~= "string" or #data < 1000 then return end
+      fs.write(ttf, data)
+    end
+    -- The font's space is 2.5 of its pixels wide (every other glyph is a whole number), so each
+    -- word after an odd number of spaces sat half a pixel off the grid and came out smeared.
+    -- Set the space glyph (glyph 1) to 3 pixels, Tahoma's own, in a copy registered under a new name.
+    local grid = fs.path("fonts/fs-tahoma-8px-grid.ttf")
+    local fixed = data
+    local count = data:byte(5) * 256 + data:byte(6)
+    for i = 0, count - 1 do
+      local rec = 13 + 16 * i
+      if data:sub(rec, rec + 3) == "hmtx" then
+        local b1, b2, b3, b4 = data:byte(rec + 8, rec + 11)
+        local at = ((b1 * 256 + b2) * 256 + b3) * 256 + b4 + 5   -- glyph 1's advance, 1-based
+        if data:byte(at) * 256 + data:byte(at + 1) == 160 then
+          fixed = data:sub(1, at - 1) .. string.char(0, 192) .. data:sub(at + 2)
+        end
+        break
+      end
+    end
+    if fs.read(grid) ~= fixed then fs.write(grid, fixed) end
+    local json = S.HttpService:JSONEncode({ name = "SmallestPixel7Grid", faces = { { name = "Regular", weight = 400, style = "normal", assetId = getcustomasset(grid) } } })
+    local family = fs.path("fonts/SmallestPixel7Grid.json")
+    fs.write(family, json)
+    tahomaFace = Font.new(getcustomasset(family), Enum.FontWeight.Regular)
+  end)
+  return tahomaFace or nil
+end
+local FONTS = {
+  { "tahoma", "Tahoma (Atlanta)", function() return tahoma() or B.F.proggy end, 1 },
+  { "proggy", "Proggy Clean", function() return B.F.proggy end, 1.1 },
+  { "proggytiny", "Proggy Tiny", function() return B.F.proggyTiny end, 1.2 },
+  { "monocraft", "Monocraft", function() return B.F.craft end, 0.95 },
+  { "arial", "Arial", function() return Font.fromEnum(Enum.Font.Arial) end, 1 },
+  { "roboto", "Roboto Mono", function() return Font.fromName("RobotoMono") end, 0.95 },
+  { "builder", "Builder Sans", function() return Font.fromName("BuilderSans") end, 1 },
+  { "gotham", "Gotham", function() return Font.fromName("GothamSSm") end, 0.95 },
+  { "ubuntu", "Ubuntu", function() return Font.fromName("Ubuntu") end, 1 },
+  { "inter", "Inter", function() return (B.F0 or B.F).text500 end, 0.97 },
+  { "geist", "Geist Mono", function() return (B.F0 or B.F).mono400 end, 0.95 },
+  { "code", "Code", function() return Font.fromEnum(Enum.Font.Code) end, 1 },
+}
+V.FONTS = FONTS
+local typed, bolded = {}, {}
+local factor = 1
+V.fontChanged = B.Signal.new()
+local function fontSpec(id)
+  for _, spec in ipairs(FONTS) do if spec[1] == id then return spec end end
+  return FONTS[1]
+end
+local function sizeOf(base) return math.max(6, math.floor(base * factor + 0.5)) end
+local function pickFont()
+  local spec = fontSpec(Config.get("app.atlanta.font"))
+  local ok, face = pcall(spec[3])
+  FONT = (ok and typeof(face) == "Font") and face or Font.fromEnum(Enum.Font.Code)
+  local okBold, bold = pcall(Font.new, FONT.Family, Enum.FontWeight.Bold, FONT.Style)
+  BOLD = okBold and bold or FONT
+  if spec[1] == "tahoma" then BOLD = FONT end   -- (one face only: no synthetic bold smearing the pixels)
+  factor = spec[4] * ((Config.get("app.atlanta.textSize") or 100) / 100)
+end
+local function letters(item, base, bold)
+  if not FONT then pickFont() end
+  typed[item] = base
+  if bold then bolded[item] = true end
+  item.FontFace = bold and BOLD or FONT
+  item.TextSize = sizeOf(base)
+  return item
+end
+local function refont()
+  pickFont()
+  for item, base in pairs(typed) do
+    if item.Parent then
+      item.FontFace = bolded[item] and BOLD or FONT
+      item.TextSize = sizeOf(base)
+    else
+      typed[item], bolded[item] = nil, nil
+    end
+  end
+  V.fontChanged:fire()
+end
+local function sweepTyped()
+  for item in pairs(typed) do
+    if not item.Parent then typed[item], bolded[item] = nil, nil end
+  end
+end
+function V.font() if not FONT then pickFont() end return FONT, BOLD end
+function V.owns(item) return typed[item] ~= nil end
+
+-- ---------------------------------------------------------------- the accent, kept on everything that wears it
+local accented = {}
+local function accent() return Config.get("app.atlanta.accent") or ACCENT end
+local function wear(instance, property)
+  accented[#accented + 1] = { instance, property }
+  instance[property] = accent()
+  return instance
+end
+local function unwear(instance)
+  for index = #accented, 1, -1 do if accented[index][1] == instance then table.remove(accented, index) end end
+end
+local function unwearOne(instance, property)
+  for index = #accented, 1, -1 do
+    local entry = accented[index]
+    if entry[1] == instance and entry[2] == property then table.remove(accented, index) end
+  end
+end
+local function repaint()
+  local color = accent()
+  for index = #accented, 1, -1 do
+    local entry = accented[index]
+    if entry[1].Parent then entry[1][entry[2]] = color else table.remove(accented, index) end
+  end
+end
+
+-- ---------------------------------------------------------------- pieces
+local function box(parent, props)
+  local frame = Instance.new("Frame")
+  frame.BorderSizePixel = 0
+  frame.BackgroundColor3 = C.panel
+  if props then
+    for key, value in pairs(props) do frame[key] = value end
+  end
+  frame.Parent = parent
+  return frame
+end
+-- a 1 px line round it, inside it
+local function lined(frame, color)
+  frame.BorderSizePixel = 1
+  frame.BorderMode = Enum.BorderMode.Inset
+  frame.BorderColor3 = color or C.edge
+  return frame
+end
+-- atlanta's two-line edge: 1 px of black, 1 px of grey, then the surface. Returns the surface.
+local function inset(parent, props, surface, edge)
+  local outer = box(parent, props)
+  outer.BackgroundColor3 = C.black
+  local inner = lined(box(outer, { Name = "Inner", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2), BackgroundColor3 = surface or C.panel,
+    ZIndex = outer.ZIndex }), edge or C.edge)
+  return inner, outer
+end
+-- the soft glow round anything lit, in the accent
+local function glow(parent, spread, alpha, z)
+  local image = Instance.new("ImageLabel")
+  image.Name = "Glow"
+  image.BackgroundTransparency, image.BorderSizePixel = 1, 0
+  image.Image = GLOW
+  image.ScaleType = Enum.ScaleType.Slice
+  image.SliceCenter = Rect.new(21, 21, 79, 79)
+  image.ImageTransparency = alpha or 0.9
+  image.Position = UDim2.fromOffset(-spread, -spread)
+  image.Size = UDim2.new(1, spread * 2, 1, spread * 2)
+  image.ZIndex = z or 2
+  wear(image, "ImageColor3")
+  image.Parent = parent
+  return image
+end
+local function text(parent, value, props, bold)
+  local label = Instance.new("TextLabel")
+  label.BackgroundTransparency = 1
+  label.BorderSizePixel = 0
+  label.TextSize = 12
+  label.TextColor3 = C.text
+  label.TextStrokeTransparency = 0.5
+  label.TextStrokeColor3 = Color3.new(0, 0, 0)
+  label.TextXAlignment = Enum.TextXAlignment.Left
+  label.Text = value or ""
+  if props then
+    for key, v in pairs(props) do label[key] = v end
+  end
+  letters(label, label.TextSize, bold)
+  label.Parent = parent
+  return label
+end
+local function entryBox(parent, size)
+  local entry = Instance.new("TextBox")
+  entry.BackgroundTransparency, entry.BorderSizePixel = 1, 0
+  entry.TextColor3, entry.PlaceholderColor3 = C.text, C.dim
+  entry.TextStrokeTransparency = 0.5
+  entry.TextXAlignment, entry.ClearTextOnFocus, entry.ClipsDescendants = Enum.TextXAlignment.Left, false, true
+  letters(entry, size or 12)
+  entry.Parent = parent
+  return entry
+end
+local function hit(parent, props)
+  local button = Instance.new("TextButton")
+  button.Text = ""
+  button.BackgroundTransparency = 1
+  button.BorderSizePixel = 0
+  button.AutoButtonColor = false
+  button.Size = UDim2.fromScale(1, 1)
+  button.ZIndex = 8
+  if props then
+    for key, value in pairs(props) do button[key] = value end
+  end
+  button.Parent = parent
+  return button
+end
+local function lower(value) return string.lower(tostring(value or "")) end
+local function shown(value) return tostring(value or "") end   -- (Atlanta writes its names as they are, not in lower case)
+local function list(parent, gap, horizontal)
+  local layout = Instance.new("UIListLayout")
+  layout.FillDirection = horizontal and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical
+  layout.Padding = UDim.new(0, gap or 0)
+  layout.SortOrder = Enum.SortOrder.LayoutOrder
+  layout.Parent = parent
+  return layout
+end
+local function pad(parent, top, right, bottom, left)
+  local padding = Instance.new("UIPadding")
+  padding.PaddingTop, padding.PaddingRight = UDim.new(0, top or 0), UDim.new(0, right or top or 0)
+  padding.PaddingBottom, padding.PaddingLeft = UDim.new(0, bottom or top or 0), UDim.new(0, left or right or top or 0)
+  padding.Parent = parent
+  return padding
+end
+local function options(spec)
+  local out = {}
+  for _, option in ipairs(spec or {}) do
+    if type(option) == "table" then out[#out + 1] = { value = option.value or option[1], label = option.label or option[2] or tostring(option.value or option[1]) }
+    else out[#out + 1] = { value = option, label = tostring(option) } end
+  end
+  return out
+end
+
+-- ---------------------------------------------------------------- the floating bits: a tip, a list, a colour
+local function within(gui)
+  local scale = V.sizer and V.sizer.Scale or 1
+  return (gui.AbsolutePosition - V.holder.AbsolutePosition) / scale, gui.AbsoluteSize / scale
+end
+local tip, tipFor
+local function hideTip()
+  tipFor = nil
+  if tip then tip.Visible = false end
+end
+local function frameSize()
+  local scale = V.sizer and V.sizer.Scale or 1
+  return V.holder and V.holder.AbsoluteSize / scale or Vector2.new(W, H)
+end
+local function tooltip(button, desc, label)
+  if (not desc or desc == "") and not label then return end
+  button.MouseEnter:Connect(function()
+    tipFor = button
+    task.delay(0.45, function()
+      if tipFor ~= button or not (V.open and button.Parent) then return end
+      local value = desc or ""
+      if label and label.Parent and not label.TextFits then value = label.Text .. (value ~= "" and ("  -  " .. value) or "") end
+      if value == "" then return end
+      local at, size = within(button)
+      tip.Text = value
+      tip.Position = UDim2.fromOffset(at.X + 10, at.Y + size.Y + 4)
+      tip.Visible = true
+      task.defer(function()
+        if tipFor ~= button or not tip.Visible then return end
+        local scale = V.sizer and V.sizer.Scale or 1
+        local tipSize, room = tip.AbsoluteSize / scale, frameSize()
+        local x, y = at.X + 10, at.Y + size.Y + 4
+        if x + tipSize.X > room.X - 4 then x = math.max(4, room.X - 4 - tipSize.X) end
+        if y + tipSize.Y > room.Y - 4 then y = math.max(4, at.Y - tipSize.Y - 4) end
+        tip.Position = UDim2.fromOffset(x, y)
+      end)
+    end)
+  end)
+  button.MouseLeave:Connect(function() if tipFor == button then hideTip() end end)
+end
+local popup                           -- the open list or colour picker: { frame, anchor, close }
+local function closePopup()
+  if popup then
+    local open = popup
+    popup = nil
+    open.frame:Destroy()
+    if open.locked and open.locked.Parent then open.locked.ScrollingEnabled = true end
+    if open.closed then open.closed() end
+  end
+end
+local function lockPage(anchor)
+  for _, entry in pairs(V.pages) do
+    local scroller = entry.scroller
+    if scroller and anchor and anchor:IsDescendantOf(scroller) then
+      scroller.ScrollingEnabled = false
+      return scroller
+    end
+  end
+  return nil
+end
+V.closePopup = closePopup
+-- a list under `anchor`, the way atlanta drops one: items = { { label, checked } }, pick(index) -> keep open?
+local ROW = 16
+local function openList(anchor, items, pick, multi)
+  closePopup()
+  local at, size = within(anchor)
+  local rows = math.min(#items, 12)
+  local tall = rows * ROW + 6
+  local y = at.Y + size.Y + 2
+  if y + tall > frameSize().Y - 2 and at.Y - tall - 2 >= 2 then y = at.Y - tall - 2 end
+  local surface, frame = inset(V.holder, { Name = "List", Position = UDim2.fromOffset(at.X, y), Size = UDim2.fromOffset(size.X, tall), ZIndex = 60 }, C.field)
+  surface.ZIndex = 60
+  local scroller = Instance.new("ScrollingFrame")
+  scroller.BackgroundTransparency, scroller.BorderSizePixel = 1, 0
+  scroller.Size, scroller.Position = UDim2.new(1, -4, 1, -4), UDim2.fromOffset(2, 2)
+  scroller.CanvasSize = UDim2.fromOffset(0, #items * ROW)
+  scroller.ScrollBarThickness = #items > rows and 2 or 0
+  scroller.ScrollingDirection = Enum.ScrollingDirection.Y
+  scroller.ZIndex = 61
+  wear(scroller, "ScrollBarImageColor3")
+  scroller.Parent = surface
+  for index, item in ipairs(items) do
+    local row = box(scroller, { Position = UDim2.fromOffset(0, (index - 1) * ROW), Size = UDim2.new(1, 0, 0, ROW), BackgroundColor3 = C.fieldHi, BackgroundTransparency = 1, ZIndex = 62 })
+    local label = text(row, item[1], { Position = UDim2.fromOffset(5, 0), Size = UDim2.new(1, -10, 1, 0), ZIndex = 63, TextTruncate = Enum.TextTruncate.AtEnd })
+    if item[2] then wear(label, "TextColor3") end
+    local button = hit(row, { ZIndex = 64 })
+    button.MouseEnter:Connect(function() row.BackgroundTransparency = 0 end)
+    button.MouseLeave:Connect(function() row.BackgroundTransparency = 1 end)
+    button.Activated:Connect(B.safe("atlanta.list", function()
+      local checked = pick(index)
+      if multi then
+        item[2] = checked
+        unwear(label)
+        if checked then wear(label, "TextColor3") else label.TextColor3 = C.text end
+      else
+        closePopup()
+      end
+    end))
+  end
+  popup = { frame = frame, anchor = anchor, locked = lockPage(anchor) }
+  return frame
+end
+-- a colour: a square of saturation and value, a strip of hue
+local function openColor(anchor, initial, set)
+  closePopup()
+  local at, size = within(anchor)
+  local h, s, v = initial:ToHSV()
+  local y = at.Y + size.Y + 3
+  if y + 170 > frameSize().Y - 2 and at.Y - 172 >= 2 then y = at.Y - 172 end
+  local surface, frame = inset(V.holder, { Name = "Colour", Position = UDim2.fromOffset(math.max(at.X + size.X - 154, 4), y), Size = UDim2.fromOffset(154, 170), ZIndex = 60 }, C.field)
+  surface.ZIndex = 60
+  local square = lined(box(surface, { Position = UDim2.fromOffset(7, 7), Size = UDim2.fromOffset(138, 128), BackgroundColor3 = Color3.fromHSV(h, 1, 1), ZIndex = 61 }), C.black)
+  local white = box(square, { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 62 })
+  local fade = Instance.new("UIGradient"); fade.Transparency = NumberSequence.new(0, 1); fade.Parent = white
+  local black = box(square, { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 63 })
+  local down = Instance.new("UIGradient"); down.Rotation = 90; down.Transparency = NumberSequence.new(1, 0); down.Parent = black
+  local dot = lined(box(square, { Size = UDim2.fromOffset(5, 5), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 65 }), C.black)
+  local hue = lined(box(surface, { Position = UDim2.fromOffset(7, 142), Size = UDim2.fromOffset(138, 10), BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 61 }), C.black)
+  local stops = {}
+  for i = 0, 6 do stops[#stops + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6 % 1, 1, 1)) end
+  local rainbow = Instance.new("UIGradient"); rainbow.Color = ColorSequence.new(stops); rainbow.Parent = hue
+  local mark = lined(box(hue, { Size = UDim2.fromOffset(3, 12), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 63 }), C.black)
+  local hex = text(surface, "", { Position = UDim2.fromOffset(7, 154), Size = UDim2.new(1, -14, 0, 13), ZIndex = 61, TextColor3 = C.dim })
+  local function show()
+    square.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+    dot.Position = UDim2.fromScale(s, 1 - v)
+    mark.Position = UDim2.fromScale(h, 0.5)
+    hex.Text = "#" .. Color3.fromHSV(h, s, v):ToHex()
+  end
+  show()
+  local function emit() show(); set(Color3.fromHSV(h, s, v)) end
+  local squareHit = hit(square, { ZIndex = 66 })
+  local function onSquare(point)
+    s = util.clamp01((point.X - square.AbsolutePosition.X) / square.AbsoluteSize.X); v = 1 - util.clamp01((point.Y - square.AbsolutePosition.Y) / square.AbsoluteSize.Y); emit()
+  end
+  UI.drag(squareHit, onSquare, onSquare)
+  local hueHit = hit(hue, { ZIndex = 66, Size = UDim2.new(1, 0, 1, 8), Position = UDim2.fromOffset(0, -4) })
+  local function onHue(point) h = util.clamp01((point.X - hue.AbsolutePosition.X) / hue.AbsoluteSize.X); emit() end
+  UI.drag(hueHit, onHue, onHue)
+  popup = { frame = frame, anchor = anchor, locked = lockPage(anchor) }
+end
+
+-- ---------------------------------------------------------------- a key for a flag (right click on a control)
+local function bindKey(id, label, chip, refresh)
+  if not id then return end
+  chip.Visible, chip.Text = true, "[...]"
+  Controls.captureKey(function(key, cancelled)
+    if not cancelled then
+      Config.bind(id, key)
+      Window.toast({ title = key and ("Bound to " .. Config.keyLabel(key)) or "Key cleared", text = label, icon = "keyboard", time = 2 })
+    end
+    refresh()
+  end)
+end
+-- right click: a short list under the row (bind / hold to use / clear / back to default)
+local function keyMenu(id, label, kind, line, chip, refresh)
+  if not id then return end
+  local bind = Config.bindOf(id)
+  local items, runs = {}, {}
+  local function add(value, run, checked) items[#items + 1] = { value, checked == true }; runs[#items] = run end
+  add(bind and bind.key and ("change key (" .. shown(Config.keyLabel(bind.key)) .. ")") or "bind a key", function() bindKey(id, label, chip, refresh) end)
+  if bind and bind.key then
+    if kind == "toggle" then add("hold to use", function() Config.bind(id, bind.key, bind.mode == "hold" and "toggle" or "hold") end, bind.mode == "hold") end
+    add("clear the key", function() Config.bind(id, nil) end)
+  end
+  if kind ~= "button" and Config.get(id) ~= nil then add("back to default", function() Config.reset(id) end) end
+  openList(line, items, function(index)
+    local run = runs[index]
+    if run then task.defer(run) end
+    return false
+  end, false)
+end
+-- atlanta writes a key as [key], dim, on the right of its row
+local function keyChip(row)
+  local chip = text(row, "", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(0, 12), AutomaticSize = Enum.AutomaticSize.X,
+    TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = C.text, BackgroundTransparency = 0, BackgroundColor3 = C.field, Visible = false, ZIndex = 4 })
+  lined(chip, C.black)
+  pad(chip, 0, 4, 0, 4)
+  return chip
+end
+
+-- ---------------------------------------------------------------- a section and its controls
+local Section = {}
+Section.__index = Section
+local function row(section, height)
+  section.count += 1
+  return box(section.body, { Name = "Row", Size = UDim2.new(1, 0, 0, height), BackgroundTransparency = 1, LayoutOrder = section.count })
+end
+local function sub(section, holder)
+  return setmetatable({ body = holder, count = 0, page = section.page, card = section.card }, Section)
+end
+local function findable(section, frame, label, desc)
+  local page = section.page
+  if not (page and page.rows) then return end
+  page.rows[#page.rows + 1] = { frame = frame, card = section.card, text = lower(tostring(label or "") .. " " .. tostring(desc or "")) }
+end
+-- the field every box is: black, grey line, and its surface (dropdowns, buttons, inputs)
+local function fieldBox(parent, props)
+  local surface, outer = inset(parent, props, C.field)
+  return surface, outer
+end
+
+function Section:toggle(spec)
+  local id = spec.id
+  local bindable = spec.bindable ~= false
+  local value = id and Config.define(id, spec.default == true) or (spec.default == true)
+  value = (value == true)
+  local line = row(self, 12)
+  findable(self, line, spec.label, spec.desc)
+  -- the square: black, a grey line, and the accent filling it when on, with its glow (out in the margin, 15 left of the name)
+  local squareOuter = box(line, { Name = "Square", Size = UDim2.fromOffset(10, 10), Position = UDim2.fromOffset(0, 1), BackgroundColor3 = C.black, ZIndex = 1 })
+  box(squareOuter, { Name = "Line", Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(1, 1), BackgroundColor3 = C.edge, ZIndex = 1 })
+  box(squareOuter, { Name = "Panel", Size = UDim2.fromOffset(6, 6), Position = UDim2.fromOffset(2, 2), BackgroundColor3 = C.panel, ZIndex = 2 })
+  local fill = wear(box(squareOuter, { Name = "Fill", Size = UDim2.fromOffset(6, 6), Position = UDim2.fromOffset(2, 2), ZIndex = 3 }), "BackgroundColor3")
+  local lit = { Visible = false }   -- (Atlanta's ticks do not glow)
+  local label = text(line, shown(spec.label), { Position = UDim2.fromOffset(15, 0), Size = UDim2.new(1, -15, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+  local chip = keyChip(line)
+  local children
+  local function paint()
+    fill.Visible = value
+    lit.Visible = value
+    if children then children.Visible = value end
+  end
+  local function showKey()
+    local bind = id and Config.bindOf(id)
+    chip.Visible = bind ~= nil and bind.key ~= nil
+    if chip.Visible then chip.Text = shown(Config.keyLabel(bind.key)) .. (bind.mode == "hold" and "*" or "") end
+    label.Size = UDim2.new(1, chip.Visible and -55 or -15, 1, 0)
+  end
+  -- its own options: under it, a step in, and only while it is on
+  if spec.children then
+    self.count += 1
+    children = box(self.body, { Name = "Sub", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = self.count })
+    pad(children, 1, 0, 2, 18)
+    list(children, 3)
+    B.try("atlanta.children", spec.children, sub(self, children))
+  end
+  paint()
+  showKey()
+  if id then
+    Config.on(id, function(next)
+      value = next == true
+      if line.Parent then paint() end
+      if spec.changed then spec.changed(value) end
+    end)
+    Config.bindsChanged:connect(function(changed) if changed == id and chip.Parent then showKey() end end)
+    if bindable then Controls.bindables[id] = Controls.bindables[id] or { label = spec.label or id, kind = "toggle", page = self.page.source } end
+  end
+  local button = hit(line, { Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 1, 0) })
+  button.Activated:Connect(B.safe("atlanta.toggle", function()
+    if id then Config.set(id, Config.get(id) ~= true) else
+      value = not value
+      paint()
+      if spec.changed then B.try("toggle", spec.changed, value) end
+    end
+  end))
+  button.MouseButton2Click:Connect(function() if bindable then keyMenu(id, spec.label, "toggle", line, chip, showKey) end end)
+  tooltip(button, (spec.tip or spec.desc) and ((spec.tip or spec.desc) .. (bindable and id and "  (right click: its key)" or "")) or nil, label)
+  return { row = { frame = line, label = label }, id = id, get = function() return value end, set = function(next) if id then Config.set(id, next == true) end end, open = function() end }
+end
+
+function Section:slider(spec)
+  local id = spec.id
+  local min, max, step = spec.min or 0, spec.max or 100, spec.step or 1
+  local decimals = spec.decimals or (step < 1 and math.max(0, math.ceil(-math.log10(step))) or 0)
+  local curve = spec.curve or 1
+  local value = id and Config.define(id, spec.default or min) or (spec.default or min)
+  -- Atlanta's bar: its name over it, the bar the width of the box, and the value written in it as value/max
+  local line = row(self, 27)
+  findable(self, line, spec.label, spec.desc)
+  local label = text(line, shown(spec.label), { Size = UDim2.new(1, 0, 0, 12), TextTruncate = Enum.TextTruncate.AtEnd })
+  local track, trackOuter = inset(line, { Position = UDim2.fromOffset(0, 15), Size = UDim2.new(1, 0, 0, 12) }, C.field)
+  local lane = box(track, { Name = "Lane", Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, ZIndex = 2 })
+  local fill = wear(box(lane, { Size = UDim2.fromScale(0, 1), ZIndex = 2 }), "BackgroundColor3")
+  local shade = Instance.new("UIGradient")
+  shade.Rotation = 90
+  shade.Color = ColorSequence.new(Color3.new(1, 1, 1), rgb(160, 160, 160))
+  shade.Parent = fill
+  local amount = text(trackOuter, "", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(0, 12), AutomaticSize = Enum.AutomaticSize.X,
+    TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = C.bright, ZIndex = 9 })
+  local function fmt(v) return (spec.format and spec.format(v)) or (util.format(v, decimals) .. (spec.suffix or "")) end
+  local function place()
+    local t = util.clamp01((value - min) / math.max(max - min, 1e-9)) ^ (1 / curve)
+    fill.Size = UDim2.fromScale(t, 1)
+    amount.Text = fmt(value) .. "/" .. fmt(max)
+  end
+  place()
+  local function set(next)
+    next = math.clamp(util.round(next, step), min, max)
+    if decimals > 0 then next = tonumber(string.format("%." .. decimals .. "f", next)) or next end
+    if next == value then return end
+    if id then Config.set(id, next) else
+      value = next
+      place()
+      if spec.changed then B.try("slider", spec.changed, value) end
+    end
+  end
+  if id then
+    Config.on(id, function(next)
+      value = next
+      if track.Parent then place() end
+      if spec.changed then spec.changed(next) end
+    end)
+  end
+  local button = hit(trackOuter, { Size = UDim2.new(1, 0, 1, 6), Position = UDim2.fromOffset(0, -3) })
+  local function at(point) set(min + util.clamp01((point.X - trackOuter.AbsolutePosition.X) / math.max(trackOuter.AbsoluteSize.X, 1)) ^ curve * (max - min)) end
+  UI.drag(button, function(point) at(point) end, function(point) at(point) end)
+  -- (right click: type a number, for the far end of a long range)
+  button.MouseButton2Click:Connect(function()
+    local field = entryBox(track, 12)
+    field.BackgroundTransparency, field.BackgroundColor3 = 0, C.field
+    field.Size, field.Position, field.ZIndex = UDim2.new(1, 0, 1, 0), UDim2.fromOffset(0, 0), 10
+    field.TextXAlignment = Enum.TextXAlignment.Center
+    field.Text, field.ClearTextOnFocus, field.PlaceholderText = "", true, shown(spec.label) .. "..."
+    field.FocusLost:Connect(B.safe("atlanta.slider.type", function()
+      local number = tonumber((string.gsub(field.Text, "[^%d%.%-eE]", "")))
+      field:Destroy()
+      if number then set(number) end
+    end))
+    field:CaptureFocus()
+  end)
+  tooltip(button, ((spec.tip or spec.desc) and ((spec.tip or spec.desc) .. "  ") or "") .. "(right click: type a number)", label)
+  return { row = { frame = line, label = label }, id = id, get = function() return value end, set = set }
+end
+
+-- a box that opens a list: one value (dropdown, segmented) or several (multi)
+local function chooser(section, spec, many)
+  local id = spec.id
+  local choices = options(spec.options)
+  local first = choices[1] and choices[1].value
+  local value
+  if many then value = id and Config.define(id, spec.default or {}) or (spec.default or {})
+  else value = id and Config.define(id, spec.default ~= nil and spec.default or first) or (spec.default ~= nil and spec.default or first) end
+  local line = row(section, 31)
+  findable(section, line, spec.label, spec.desc)
+  text(line, shown(spec.label), { Size = UDim2.new(1, 0, 0, 12), TextTruncate = Enum.TextTruncate.AtEnd })
+  local field, outer = fieldBox(line, { Position = UDim2.fromOffset(0, 15), Size = UDim2.new(1, 0, 0, 16) })
+  local label = text(field, "", { Position = UDim2.fromOffset(5, 0), Size = UDim2.new(1, -20, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 2 })
+  local arrow = text(field, "+", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -5, 0, 0), Size = UDim2.new(0, 10, 1, 0),
+    TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 2 })
+  local function has(v) return table.find(value, v) ~= nil end
+  local function summary()
+    if not many then
+      for _, option in ipairs(choices) do if option.value == value then return shown(option.label) end end
+      return shown(value)
+    end
+    if #value == 0 then return shown(spec.empty or "none") end
+    local names = {}
+    for _, option in ipairs(choices) do if has(option.value) then names[#names + 1] = shown(option.label) end end
+    return table.concat(names, ", ")
+  end
+  label.Text = summary()
+  local function set(next)
+    if id then Config.set(id, next) else
+      value = next
+      label.Text = summary()
+      if spec.changed then B.try("chooser", spec.changed, value) end
+    end
+  end
+  if id then
+    Config.on(id, function(next)
+      value = next
+      if label.Parent then label.Text = summary() end
+      if spec.changed then spec.changed(next) end
+    end)
+  end
+  local button = hit(outer)
+  button.MouseEnter:Connect(function() field.BackgroundColor3 = C.fieldHi end)
+  button.MouseLeave:Connect(function() field.BackgroundColor3 = C.field end)
+  button.Activated:Connect(B.safe("atlanta.choose", function()
+    if popup and popup.anchor == outer then closePopup(); return end
+    local items = {}
+    for index, option in ipairs(choices) do items[index] = { shown(option.label), many and has(option.value) or option.value == value } end
+    openList(outer, items, function(index)
+      local option = choices[index]
+      if not many then set(option.value); return false end
+      local next = table.clone(value)
+      local at = table.find(next, option.value)
+      if at then table.remove(next, at) else next[#next + 1] = option.value end
+      local ordered = {}
+      for _, o in ipairs(choices) do if table.find(next, o.value) then ordered[#ordered + 1] = o.value end end
+      set(ordered)
+      return at == nil
+    end, many)
+    arrow.Text = "-"
+    popup.closed = function() if arrow.Parent then arrow.Text = "+" end end
+  end))
+  tooltip(button, spec.tip or spec.desc)
+  return { row = { frame = line, label = label }, id = id, get = function() return value end, set = set, has = has,
+    options = function(next) choices = options(next); label.Text = summary() end,
+    show = function(next) value = next; if label.Parent then label.Text = summary() end end }
+end
+function Section:dropdown(spec) return chooser(self, spec, false) end
+function Section:segmented(spec) return chooser(self, spec, false) end
+function Section:multi(spec) return chooser(self, spec, true) end
+
+function Section:color(spec)
+  local id = spec.id
+  local value = id and Config.define(id, spec.default or Color3.new(1, 1, 1)) or (spec.default or Color3.new(1, 1, 1))
+  local line = row(self, 12)
+  findable(self, line, spec.label, spec.desc)
+  text(line, shown(spec.label), { Size = UDim2.new(1, -20, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+  local swatch, outer = inset(line, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 1), Size = UDim2.fromOffset(22, 10) }, value)
+  local function set(next) if id then Config.set(id, next) else value = next; swatch.BackgroundColor3 = next; if spec.changed then spec.changed(next) end end end
+  if id then
+    Config.on(id, function(next)
+      value = next
+      if swatch.Parent then swatch.BackgroundColor3 = next end
+      if spec.changed then spec.changed(next) end
+    end)
+  end
+  local button = hit(outer, { Size = UDim2.new(1, 4, 1, 6), Position = UDim2.fromOffset(-2, -3) })
+  button.Activated:Connect(B.safe("atlanta.color", function()
+    if popup and popup.anchor == outer then closePopup(); return end
+    openColor(outer, value, set)
+  end))
+  tooltip(button, spec.tip or spec.desc)
+  return { row = { frame = line }, id = id, get = function() return value end, set = set }
+end
+
+function Section:keybind(spec)
+  local id = spec.id
+  local value = id and Config.define(id, spec.default or "None") or (spec.default or "None")
+  local line = row(self, 12)
+  findable(self, line, spec.label, spec.desc)
+  text(line, shown(spec.label), { Size = UDim2.new(1, -60, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+  local chip = keyChip(line)
+  local function show() chip.Visible, chip.Text = true, shown(Config.keyLabel(value ~= "None" and value or nil)) end
+  show()
+  if id then
+    Config.on(id, function(next)
+      value = next
+      if chip.Parent then show() end
+      if spec.changed then spec.changed(next) end
+    end)
+  end
+  local button = hit(line)
+  button.MouseEnter:Connect(function() wear(chip, "TextColor3") end)
+  button.MouseLeave:Connect(function() unwear(chip); chip.TextColor3 = C.dim end)
+  button.Activated:Connect(B.safe("atlanta.key", function()
+    chip.Text = "..."
+    Controls.captureKey(function(key, cancelled)
+      if not cancelled then
+        local next = key or "None"
+        if id then Config.set(id, next) else value = next; if spec.changed then spec.changed(next) end end
+      end
+      show()
+    end)
+  end))
+  tooltip(button, spec.tip or spec.desc)
+  return { row = { frame = line }, id = id, get = function() return value end }
+end
+
+function Section:button(spec)
+  local id = spec.id
+  local line = row(self, 18)
+  findable(self, line, spec.label or spec.text, spec.desc)
+  local field, outer = fieldBox(line, { Size = UDim2.fromScale(1, 1) })
+  local label = text(field, shown(spec.label or spec.text), { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 2 })
+  local chip = keyChip(field)
+  chip.Position = UDim2.new(1, -4, 0.5, 0)
+  local function showKey()
+    local bind = id and Config.bindOf(id)
+    chip.Visible = bind ~= nil and bind.key ~= nil
+    if chip.Visible then chip.Text = shown(Config.keyLabel(bind.key)) end
+  end
+  showKey()
+  if id then
+    Config.action(id, function() if spec.run then spec.run() end end)
+    Config.bindsChanged:connect(function(changed) if changed == id and chip.Parent then showKey() end end)
+    if spec.bindable ~= false then Controls.bindables[id] = Controls.bindables[id] or { label = spec.label or id, kind = "button", page = self.page.source } end
+  end
+  local button = hit(outer)
+  button.MouseEnter:Connect(function() field.BackgroundColor3 = C.fieldHi end)
+  button.MouseLeave:Connect(function() field.BackgroundColor3 = C.field end)
+  button.Activated:Connect(B.safe("atlanta.button", function()
+    wear(label, "TextColor3")
+    task.delay(0.15, function() if label.Parent then unwear(label); label.TextColor3 = C.text end end)
+    if spec.run then B.try("button." .. (spec.label or "?"), spec.run) end
+  end))
+  button.MouseButton2Click:Connect(function() if id and spec.bindable ~= false then keyMenu(id, spec.label, "button", line, chip, showKey) end end)
+  tooltip(button, spec.tip or spec.desc)
+  return { row = { frame = line, label = label }, button = field, setText = function(value) label.Text = shown(value) end }
+end
+
+function Section:input(spec)
+  local id = spec.id
+  local value = id and Config.define(id, spec.default or "") or (spec.default or "")
+  local line = row(self, 31)
+  findable(self, line, spec.label, spec.desc)
+  text(line, shown(spec.label), { Size = UDim2.new(1, 0, 0, 12) })
+  local field = fieldBox(line, { Position = UDim2.fromOffset(0, 15), Size = UDim2.new(1, 0, 0, 16) })
+  local entry = entryBox(field, 12)
+  entry.Position, entry.Size, entry.ZIndex = UDim2.fromOffset(5, 0), UDim2.new(1, -10, 1, 0), 2
+  entry.Text, entry.PlaceholderText = tostring(value), shown(spec.placeholder or "")
+  entry.FocusLost:Connect(B.safe("atlanta.input", function()
+    local typedText = entry.Text
+    if spec.numeric then
+      local number = tonumber(typedText)
+      if not number then entry.Text = tostring(value); return end
+      typedText = number
+    end
+    if id then Config.set(id, typedText) else
+      value = typedText
+      if spec.changed then B.try("input", spec.changed, typedText) end
+    end
+  end))
+  if id then
+    Config.on(id, function(next)
+      value = next
+      if entry.Parent and not entry:IsFocused() then entry.Text = tostring(next) end
+      if spec.changed then spec.changed(next) end
+    end)
+  end
+  return { row = { frame = line }, id = id, box = entry, get = function() return value end }
+end
+
+function Section:note(spec)
+  self.count += 1
+  local label = text(self.body, spec.text or "", { Name = "Note", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true,
+    TextColor3 = C.dim, LayoutOrder = self.count, RichText = spec.rich == true })
+  return { frame = label, set = function(value) label.Text = value end }
+end
+function Section:custom(spec)
+  -- the Ecstasy accent swatches: they only colour the Ecstasy window, and at their size they ran out
+  -- of the box here. "Atlanta colour" is this look's own picker, so the row is left out.
+  if spec.ecstasyOnly then return nil end
+  self.count += 1
+  local frame = box(self.body, { Name = spec.name or "Custom", Size = UDim2.new(1, 0, 0, spec.height or 100), BackgroundTransparency = 1, LayoutOrder = self.count })
+  if spec.height == nil then frame.AutomaticSize = Enum.AutomaticSize.Y end
+  B.try("atlanta.custom", spec.build, frame)
+  return frame
+end
+function Section:label(value)
+  local note = self:note({ text = value })
+  note.frame.TextColor3 = C.text
+  return note
+end
+function Section:pair(a, b)
+  local line = row(self, 18)
+  local out = {}
+  for index, item in ipairs({ a, b }) do
+    if item then
+      local field, outer = fieldBox(line, { Position = UDim2.new((index - 1) * 0.5, index == 2 and 3 or 0, 0, 0), Size = UDim2.new(b and 0.5 or 1, b and -3 or 0, 1, 0) })
+      local label = text(field, shown(item[1]), { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 2 })
+      local button = hit(outer)
+      button.MouseEnter:Connect(function() field.BackgroundColor3 = C.fieldHi end)
+      button.MouseLeave:Connect(function() field.BackgroundColor3 = C.field end)
+      button.Activated:Connect(B.safe("atlanta.pair", function() if item[2] then item[2]() end end))
+      out[index] = { field = field, label = label }
+    end
+  end
+  return out
+end
+function Section:field(placeholder, changed)
+  local line = row(self, 18)
+  local field = fieldBox(line, { Size = UDim2.fromScale(1, 1) })
+  local entry = entryBox(field, 12)
+  entry.Position, entry.Size, entry.ZIndex = UDim2.fromOffset(5, 0), UDim2.new(1, -10, 1, 0), 2
+  entry.Text, entry.PlaceholderText = "", placeholder or ""
+  if changed then entry:GetPropertyChangedSignal("Text"):Connect(function() changed(entry.Text) end) end
+  return entry
+end
+V.Section = Section
+
+-- ---------------------------------------------------------------- a tab
+local Page = {}
+Page.__index = Page
+local function band(page, full)
+  page.bands += 1
+  local frame = box(page.content, { Name = full and "Full" or "Columns", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+    LayoutOrder = page.bands })
+  if full then
+    list(frame, 4)
+    return { full = true, frame = frame }
+  end
+  local columns = {}
+  for index = 1, 2 do
+    local column = box(frame, { Name = "Column" .. index, Size = UDim2.new(0.5, -3, 0, 0), Position = UDim2.new(index == 1 and 0 or 0.5, index == 1 and 0 or 3, 0, 0),
+      AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 })
+    list(column, 4)
+    columns[index] = { frame = column, count = 0 }
+  end
+  return { full = false, frame = frame, columns = columns }
+end
+local function host(page, spec)
+  local current = page.band
+  if spec.full then
+    current = band(page, true)
+    page.band = nil
+  elseif not current or current.full then
+    current = band(page, false)
+    page.band = current
+  end
+  if current.full then return current.frame end
+  local column = spec.column and current.columns[spec.column]
+    or (current.columns[1].count <= current.columns[2].count and current.columns[1] or current.columns[2])
+  column.count += spec.weight or 1
+  return column.frame
+end
+-- a box, Atlanta's way: black, a grey line, the gradient panel, its name inside at the top left and a line under it
+local function group(page, spec)
+  page.sections += 1
+  local holder = box(host(page, spec), { Name = spec.title or "Box", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+    LayoutOrder = page.sections })
+  local outer = box(holder, { Name = "Edge", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = C.black })
+  pad(outer, 1, 1, 1, 1)
+  local frame = lined(box(outer, { Name = "Panel", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Color3.new(1, 1, 1) }), C.edge)
+  do
+    local fade = Instance.new("UIGradient")
+    fade.Rotation = 90
+    fade.Color = ColorSequence.new(rgb(30, 30, 30), rgb(20, 20, 20))
+    fade.Parent = frame
+  end
+  if spec.title then
+    text(frame, spec.title, { Name = "Title", Position = UDim2.fromOffset(5, 3), Size = UDim2.new(1, -10, 0, 12), TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 3 })
+    local rule = wear(box(frame, { Name = "Rule", Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0.4, ZIndex = 3 }), "BackgroundColor3")
+  end
+  local body = box(frame, { Name = "Body", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 })
+  local side = spec.raw and 4 or 6
+  pad(body, spec.title and 24 or (spec.raw and 4 or 6), side, spec.raw and 4 or 7, side)
+  list(body, 4)
+  if page.cards then page.cards[#page.cards + 1] = { frame = holder, title = lower(spec.title) } end
+  return setmetatable({ body = body, count = 0, page = page, card = holder }, Section)
+end
+function Page:section(spec) return group(self, spec or {}) end
+function Page:custom(height, build, alt)
+  if alt then
+    local section = group(self, { full = true })
+    B.try("atlanta.alt", alt, section)
+    return section.body
+  end
+  self.band = nil
+  local section = group(self, { full = true, raw = true })
+  local frame = box(section.body, { Name = "Custom", Size = UDim2.new(1, 0, 0, height or 0), BackgroundTransparency = 1 })
+  if not height then frame.AutomaticSize = Enum.AutomaticSize.Y end
+  B.try("atlanta.custom", build, frame)
+  return frame
+end
+function Page:empty(_, title, value)
+  local section = group(self, { full = true, title = title or "nothing here yet" })
+  section:note({ text = value or "" })
+end
+
+-- ---------------------------------------------------------------- the window
+local function tabsWanted()
+  local out = {}
+  for _, page in ipairs(Window.order) do
+    if not page.hidden and page.id ~= "home" and page.build then out[#out + 1] = page end
+  end
+  return out
+end
+local query = ""
+local function filter(entry)
+  if not (entry and entry.rows) then return false end
+  local any, cards = false, {}
+  for _, item in ipairs(entry.rows) do
+    if item.frame.Parent then
+      local found = query == "" or string.find(item.text, query, 1, true) ~= nil
+      if found then
+        if item.hidden then item.frame.Visible = true; item.hidden = nil end
+        if item.card then cards[item.card] = true end
+        any = true
+      elseif item.frame.Visible then
+        item.frame.Visible, item.hidden = false, true
+      end
+    end
+  end
+  for _, card in ipairs(entry.cards or {}) do
+    local named = card.title ~= "" and string.find(card.title, query, 1, true) ~= nil
+    local shown = query == "" or cards[card.frame] == true or named
+    if shown and card.hidden then card.frame.Visible = true; card.hidden = nil
+    elseif not shown and card.frame.Visible then card.frame.Visible, card.hidden = false, true end
+    if query ~= "" and named and not cards[card.frame] then
+      for _, item in ipairs(entry.rows) do
+        if item.card == card.frame and item.hidden then item.frame.Visible = true; item.hidden = nil end
+      end
+      any = true
+    end
+  end
+  return any
+end
+local function buildPage(source)
+  local entry = V.pages[source.id]
+  if entry and entry.built then return entry end
+  if not entry then
+    local scroller = Instance.new("ScrollingFrame")
+    scroller.Name = source.id
+    scroller.BackgroundTransparency, scroller.BorderSizePixel = 1, 0
+    scroller.Position, scroller.Size = UDim2.fromOffset(4, 4), UDim2.new(1, -8, 1, -8)
+    scroller.CanvasSize = UDim2.new()
+    scroller.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    scroller.ScrollingDirection = Enum.ScrollingDirection.Y
+    scroller.ScrollBarThickness = 2
+    scroller.ScrollBarImageColor3 = C.rim   -- (atlanta draws none; a faint one so a long tab still shows it scrolls)
+    scroller.Visible = false
+    scroller.Parent = V.body
+    scroller:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+      if popup and popup.anchor and popup.anchor:IsDescendantOf(scroller) then closePopup() end
+      hideTip()
+    end)
+    local content = box(scroller, { Name = "Content", Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 })
+    list(content, 4)
+    pad(content, 0, 0, 10, 0)
+    entry = setmetatable({ source = source, scroller = scroller, content = content, bands = 0, sections = 0, rows = {}, cards = {} }, Page)
+    V.pages[source.id] = entry
+  end
+  entry.built = true
+  B.try("atlanta.page." .. source.id, source.build, entry)
+  if entry.sections == 0 then entry:empty(nil, "nothing here yet", "This tab is ready for its controls.") end
+  if B.Keys and B.Keys.repaint then B.Keys.repaint() end
+  return entry
+end
+local found = nil
+local function paintTabs()
+  for _, tab in ipairs(V.tabs) do
+    local on = tab.id == V.current
+    tab.line.BackgroundColor3 = on and C.fieldHi or C.field
+    unwear(tab.label)
+    if on then wear(tab.label, "TextColor3")
+    elseif found and found[tab.id] then tab.label.TextColor3 = C.bright
+    else tab.label.TextColor3 = C.text end
+  end
+end
+function V.go(id)
+  local source = Window.pages[id]
+  if not (source and V.built) then return end
+  closePopup()
+  hideTip()
+  local entry = buildPage(source)
+  for _, other in pairs(V.pages) do other.scroller.Visible = other == entry end
+  V.current = id
+  filter(entry)
+  paintTabs()
+end
+function V.search(value)
+  query = lower(value or "")
+  query = string.gsub(query, "^%s+", "")
+  query = string.gsub(query, "%s+$", "")
+  if not V.built then return end
+  found = nil
+  if query ~= "" then
+    found = {}
+    for _, source in ipairs(tabsWanted()) do
+      if filter(buildPage(source)) then found[source.id] = true end
+    end
+    if V.current and not found[V.current] then
+      for _, source in ipairs(tabsWanted()) do
+        if found[source.id] then V.go(source.id); return end
+      end
+    end
+  else
+    for _, entry in pairs(V.pages) do filter(entry) end
+  end
+  if V.current then V.go(V.current) end
+end
+-- the tabs across the top, the same width each, the way atlanta lays them out. A game with many
+-- tabs gets a second row (or a third) rather than names cut to nothing.
+local TAB_H, TAB_GAP, PER_ROW = 20, 3, 8
+function V.rebuildTabs()
+  if not V.built then return end
+  for _, tab in ipairs(V.tabs) do tab.button:Destroy() end
+  table.clear(V.tabs)
+  for _, child in ipairs(V.tabBar:GetChildren()) do if child:IsA("Frame") then child:Destroy() end end
+  local wanted = tabsWanted()
+  local count = math.max(#wanted, 1)
+  local rows = math.ceil(count / PER_ROW)
+  local perRow = math.ceil(count / rows)
+  for index, page in ipairs(wanted) do
+    local rowIndex = math.floor((index - 1) / perRow)
+    local inRow = math.min(perRow, count - rowIndex * perRow)
+    local column = (index - 1) % perRow
+    local button = box(V.tabBar, { Name = page.id, BackgroundTransparency = 1,
+      Position = UDim2.new(column / inRow, column == 0 and 0 or 1, 0, rowIndex * (TAB_H + TAB_GAP)),
+      Size = UDim2.new(1 / inRow, -2 + (column == 0 and 1 or 0) + (column == inRow - 1 and 1 or 0), 0, TAB_H) })
+    local surface = lined(box(button, { Name = "Surface", Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.field }), C.black)
+    local label = text(button, shown(page.title), { Size = UDim2.new(1, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = C.text,
+      TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 3 })
+    local line, lit = surface, { Visible = false }
+    local click = hit(button)
+    click.MouseEnter:Connect(function() if V.current ~= page.id then label.TextColor3 = C.bright end end)
+    click.MouseLeave:Connect(function() paintTabs() end)
+    click.Activated:Connect(B.safe("atlanta.tab", function() UI.sfx("tab", 0.4); V.go(page.id) end))
+    V.tabs[#V.tabs + 1] = { id = page.id, button = button, label = label, line = line, glow = lit }
+  end
+  -- the content sits under however many rows there are
+  local tall = rows * TAB_H + (rows - 1) * TAB_GAP
+  V.tabBar.Size = UDim2.new(1, -10, 0, tall)
+  local top = 25 + tall + 4
+  V.content.Position = UDim2.fromOffset(5, top)
+  V.content.Size = UDim2.new(1, -10, 1, -(top + 24))
+  if not (V.current and Window.pages[V.current]) and wanted[1] then V.current = (Window.startPage and Window.pages[Window.startPage] and Window.startPage) or wanted[1].id end
+  paintTabs()
+end
+local function scaleNow()
+  -- whole numbers only: atlanta is pixel art (1 px lines, an 8 px font), and a UIScale of 1.08
+  -- turns every line soft and uneven. 1x up to a tall screen, 2x on 4K.
+  local camera = workspace.CurrentCamera
+  local tall = camera and camera.ViewportSize.Y or 900
+  local base = math.max(1, math.floor(tall / 1000 + 0.5))
+  return math.max(1, math.floor(base * ((Config.get("app.scale") or 100) / 100) + 0.5))
+end
+V.scaleNow = scaleNow
+-- keep the frame's corner on a whole pixel (centred on an odd screen width it lands on a half one)
+local function snap()
+  local holder = V.holder
+  if not (holder and V.open and holder.Parent) then return end
+  local at = holder.AbsolutePosition
+  local scale = V.sizer and V.sizer.Scale or 1
+  local dx, dy = math.floor(at.X + 0.5) - at.X, math.floor(at.Y + 0.5) - at.Y
+  if math.abs(dx) > 0.01 or math.abs(dy) > 0.01 then
+    holder.Position = UDim2.new(holder.Position.X.Scale, holder.Position.X.Offset + dx / scale, holder.Position.Y.Scale, holder.Position.Y.Offset + dy / scale)
+  end
+end
+V.snap = snap
+local MIN_W, MIN_H, MAX_W, MAX_H = 480, 380, 1150, 980
+local function sizeWanted()
+  local w, h = Config.get("app.atlanta.w"), Config.get("app.atlanta.h")
+  return math.clamp(type(w) == "number" and w or W, MIN_W, MAX_W), math.clamp(type(h) == "number" and h or H, MIN_H, MAX_H)
+end
+-- the accent line along the top of a frame, the half-dark line under it, and the glow above it
+local function crownOn(frame)
+  local crown = wear(box(frame, { Name = "Accent", Size = UDim2.new(1, 0, 0, 2), ZIndex = 5 }), "BackgroundColor3")
+  box(crown, { Name = "Depth", Position = UDim2.fromOffset(0, 1), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.5, ZIndex = 6 })
+  glow(crown, 20, 0.9, 4)
+  return crown
+end
+-- Atlanta's shell: an accent line round the whole window with its glow, the black, the grey line, and the panel
+local function shell(parent, props)
+  local frame = box(parent, props)
+  frame.BackgroundColor3 = C.black
+  frame.BorderSizePixel, frame.BorderMode = 1, Enum.BorderMode.Inset
+  wear(frame, "BorderColor3")
+  glow(frame, 14, 0.82, 0)
+  local inline = lined(box(frame, { Name = "Inline", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2), BackgroundColor3 = C.black }), C.edge)
+  local main = box(inline, { Name = "Main", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), ClipsDescendants = true })
+  local fade = Instance.new("UIGradient")
+  fade.Rotation = 90
+  fade.Color = ColorSequence.new(rgb(30, 30, 30), rgb(20, 20, 20))
+  fade.Parent = main
+  return frame, main
+end
+-- a small frame that grows with what it holds (the key list, the watermark): its look drawn on a
+-- back that fills it, what it holds in a room that sets its size
+local function plate(parent, name)
+  -- The frame is sized by hand from what it holds. (A back that is "100% of an auto-sized parent" is
+  -- resolved against the whole screen: the bar ran the width of it, and the key list too.)
+  local wrap = box(parent, { Name = name, Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1 })
+  local back = lined(box(wrap, { Name = "Back", Size = UDim2.fromOffset(0, 0), BackgroundColor3 = C.outer, ZIndex = 0 }), C.black)
+  crownOn(back)
+  local room = box(wrap, { Name = "Room", Size = UDim2.fromOffset(0, 0), AutomaticSize = Enum.AutomaticSize.XY, BackgroundTransparency = 1, ZIndex = 1 })
+  local function fit()
+    if not room.Parent then return end
+    -- room's size in the frame's own units: its on-screen size, less every UIScale above it
+    local scale, node = 1, room.Parent
+    while node and node:IsA("GuiObject") do
+      local sizer = node:FindFirstChildOfClass("UIScale")
+      if sizer then scale *= sizer.Scale end
+      node = node.Parent
+    end
+    local size = room.AbsoluteSize / math.max(scale, 0.01)
+    local w, h = math.ceil(size.X - 0.01), math.ceil(size.Y - 0.01)
+    if wrap.Size.X.Offset ~= w or wrap.Size.Y.Offset ~= h then
+      wrap.Size = UDim2.fromOffset(w, h)
+      back.Size = UDim2.fromOffset(w, h)
+    end
+  end
+  room:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+  task.defer(fit)
+  return wrap, back, room
+end
+function V.build()
+  if V.built then return end
+  V.built = true
+  pickFont()
+  local gui = B.screen(9050)
+  gui:SetAttribute("OwnLetters", true)
+  V.gui = gui
+  V.modal = Instance.new("TextButton")
+  V.modal.Text, V.modal.BackgroundTransparency, V.modal.Size, V.modal.Modal, V.modal.Visible = "", 1, UDim2.fromOffset(0, 0), true, false
+  V.modal.Parent = gui
+  local width, height = sizeWanted()
+  local holder, main = shell(gui, { Name = "Atlanta", Size = UDim2.fromOffset(width, height), AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(Config.get("app.atlanta.x") or 0.5, Config.get("app.atlanta.y") or 0.5), Visible = false })
+  V.holder = holder
+  V.sizer = Instance.new("UIScale")
+  V.sizer.Scale = scaleNow()
+  V.sizer.Parent = holder
+  -- held anywhere that is not a control: the frame moves (the tabs, boxes and fields take their own clicks)
+  local grab = hit(main, { ZIndex = 1, Name = "Grab" })
+  local from, start
+  UI.drag(grab, function(point)
+    from, start = point, holder.AbsolutePosition + holder.AbsoluteSize / 2
+  end, function(point)
+    local camera = workspace.CurrentCamera
+    local size = camera and camera.ViewportSize or Vector2.new(1920, 1080)
+    local centre = start + (point - from)
+    local inset = UI.inset()
+    holder.Position = UDim2.fromScale(util.clamp01(centre.X / size.X), util.clamp01((centre.Y + inset.Y) / size.Y))
+  end, function()
+    snap()
+    Config.set("app.atlanta.x", holder.Position.X.Scale)
+    Config.set("app.atlanta.y", holder.Position.Y.Scale)
+  end)
+  -- its name, sat on the top edge
+  local status = B.Registry and B.Registry.status and B.Registry.status() or {}
+  local title = wear(text(main, "Ecstasy | " .. shown(status.name or "universal"), { Name = "Title", Position = UDim2.fromOffset(6, 4), Size = UDim2.new(1, -34, 0, 12),
+    TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 7 }), "TextColor3")
+  V.title = title
+  local shut = text(main, "X", { Name = "Close", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 4), Size = UDim2.fromOffset(12, 12), TextXAlignment = Enum.TextXAlignment.Center,
+    TextColor3 = C.text, ZIndex = 7 })
+  local shutHit = hit(shut, { ZIndex = 9 })
+  shutHit.MouseEnter:Connect(function() wear(shut, "TextColor3") end)
+  shutHit.MouseLeave:Connect(function() unwear(shut); shut.TextColor3 = C.text end)
+  shutHit.Activated:Connect(B.safe("atlanta.close", function() V.show(false) end))
+  box(main, { Name = "TitleRule", Position = UDim2.fromOffset(0, 20), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.edge, ZIndex = 3 })
+  -- the tabs, and the panel the open tab is drawn in
+  V.tabBar = box(main, { Name = "Tabs", Position = UDim2.fromOffset(5, 25), Size = UDim2.new(1, -10, 0, TAB_H), BackgroundTransparency = 1, ZIndex = 2 })
+  local content = box(main, { Name = "Content", Position = UDim2.fromOffset(5, 49), Size = UDim2.new(1, -10, 1, -73), BackgroundColor3 = C.black, ZIndex = 2 })
+  V.content = content
+  V.body = lined(box(content, { Name = "Body", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2), BackgroundColor3 = C.deep, ClipsDescendants = true }), C.edge)
+  -- along the bottom: the game, a search box, and the way to the other looks
+  local foot = box(main, { Name = "Foot", AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 5, 1, -4), Size = UDim2.new(1, -10, 0, 16), BackgroundTransparency = 1, ZIndex = 2 })
+  text(foot, shown(status.name or "universal") .. "  |  " .. shown(B.LP.Name), { Size = UDim2.new(1, -270, 1, 0), TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 3 })
+  local seek, seekOuter = fieldBox(foot, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -90, 0, 0), Size = UDim2.fromOffset(160, 16), ZIndex = 3 })
+  seek.ZIndex = 3
+  local seekBox = entryBox(seek, 12)
+  seekBox.Position, seekBox.Size, seekBox.ZIndex = UDim2.fromOffset(5, 0), UDim2.new(1, -10, 1, 0), 9
+  seekBox.PlaceholderText, seekBox.Text = "search...", ""
+  V.seekBox = seekBox
+  local seekToken = 0
+  seekBox:GetPropertyChangedSignal("Text"):Connect(function()
+    seekToken += 1
+    local mine = seekToken
+    task.delay(0.12, function() if mine == seekToken then B.try("atlanta.search", V.search, seekBox.Text) end end)
+  end)
+  seekBox.Focused:Connect(function() wear(seek, "BorderColor3") end)
+  seekBox.FocusLost:Connect(function() unwearOne(seek, "BorderColor3"); seek.BorderColor3 = C.edge end)
+  local swap, swapOuter = fieldBox(foot, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.fromOffset(84, 16), ZIndex = 3 })
+  swap.ZIndex = 3
+  local swapLabel = text(swap, "menus  +", { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 })
+  local swapHit = hit(swapOuter, { ZIndex = 9 })
+  swapHit.MouseEnter:Connect(function() swap.BackgroundColor3 = C.fieldHi end)
+  swapHit.MouseLeave:Connect(function() swap.BackgroundColor3 = C.field end)
+  swapHit.Activated:Connect(B.safe("atlanta.swap", function()
+    if popup and popup.anchor == swapOuter then closePopup(); return end
+    local looks = { { "ecstasy", "ecstasy" }, { "vaderpaste", "vaderpaste" }, { "atlanta", "atlanta" } }
+    local items = {}
+    for index, look in ipairs(looks) do items[index] = { look[2], look[1] == "atlanta" } end
+    items[#items + 1] = { "hide menu", false }
+    openList(swapOuter, items, function(index)
+      local look = looks[index]
+      if look then
+        if look[1] ~= "atlanta" then task.defer(function() Config.set("app.gui", look[1]) end) end
+      else
+        task.defer(function() V.show(false) end)
+      end
+      return false
+    end, false)
+    swapLabel.Text = "menus  -"
+    popup.closed = function() if swapLabel.Parent then swapLabel.Text = "menus  +" end end
+  end))
+  tooltip(swapHit, "The other menus. Settings > Menu style has this too.")
+  -- the tip: as wide as it needs, never wider than 260
+  local tipSurface
+  tip = text(holder, "", { Name = "Tip", Size = UDim2.fromOffset(0, 0), AutomaticSize = Enum.AutomaticSize.XY, BackgroundColor3 = C.field,
+    BackgroundTransparency = 0, Visible = false, ZIndex = 80, TextWrapped = true })
+  lined(tip, C.black)
+  tipSurface = Instance.new("UISizeConstraint")
+  tipSurface.MaxSize = Vector2.new(260, math.huge)
+  tipSurface.Parent = tip
+  pad(tip, 3, 6, 3, 6)
+  -- the corner it is made bigger or smaller by (the top left stays where it is)
+  local corner = box(holder, { Name = "Resize", AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -2, 1, -2), Size = UDim2.fromOffset(10, 10),
+    BackgroundTransparency = 1, ZIndex = 20 })
+  for index = 1, 3 do
+    wear(box(corner, { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, 0, 1, -(index - 1) * 3), Size = UDim2.fromOffset(index * 3, 1), ZIndex = 21,
+      BackgroundTransparency = 0.25 }), "BackgroundColor3")
+  end
+  local cornerHit = hit(corner, { ZIndex = 22, Size = UDim2.new(1, 6, 1, 6), Position = UDim2.fromOffset(-3, -3) })
+  local fromPoint, fromSize, fromCorner
+  UI.drag(cornerHit, function(point)
+    local scale = V.sizer.Scale
+    fromPoint, fromSize = point, holder.AbsoluteSize / scale
+    fromCorner = holder.AbsolutePosition
+    closePopup()
+    hideTip()
+  end, function(point)
+    local scale = V.sizer.Scale
+    local camera = workspace.CurrentCamera
+    local view = camera and camera.ViewportSize or Vector2.new(1920, 1080)
+    local wanted = fromSize + (point - fromPoint) / scale
+    local w = math.clamp(wanted.X, MIN_W, math.max(MIN_W, math.min(MAX_W, view.X / scale)))
+    local h = math.clamp(wanted.Y, MIN_H, math.max(MIN_H, math.min(MAX_H, view.Y / scale)))
+    holder.Size = UDim2.fromOffset(w, h)
+    local inset = UI.inset()
+    local centre = fromCorner + Vector2.new(w, h) * scale / 2
+    holder.Position = UDim2.fromScale(util.clamp01(centre.X / view.X), util.clamp01((centre.Y + inset.Y) / view.Y))
+  end, function()
+    snap()
+    Config.set("app.atlanta.w", math.floor(holder.Size.X.Offset + 0.5))
+    Config.set("app.atlanta.h", math.floor(holder.Size.Y.Offset + 0.5))
+    Config.set("app.atlanta.x", holder.Position.X.Scale)
+    Config.set("app.atlanta.y", holder.Position.Y.Scale)
+  end)
+  tooltip(cornerHit, "Drag to resize.")
+  -- a click anywhere outside an open list closes it
+  B.connect(UIS.InputBegan, function(input)
+    if not popup then return end
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+    local point = UI.point(input)
+    if not (UI.inside(popup.frame, point) or (popup.anchor and popup.anchor.Parent and UI.inside(popup.anchor, point))) then closePopup() end
+  end, "atlanta.outside")
+  Config.on("app.atlanta.accent", repaint)
+  Config.on("app.scale", function() if V.sizer then V.sizer.Scale = scaleNow() end end)
+  local camera = workspace.CurrentCamera
+  if camera then B.connect(camera:GetPropertyChangedSignal("ViewportSize"), function() if V.sizer then V.sizer.Scale = scaleNow() end end, "atlanta.viewport") end
+  V.rebuildTabs()
+end
+function V.show(on)
+  if on and not V.built then V.build() end
+  if not V.built or V.open == on then return end
+  V.open = on
+  closePopup()
+  hideTip()
+  V.holder.Visible = on
+  V.modal.Visible = on and Config.get("app.freeCursor") ~= false
+  if on then
+    V.rebuildTabs()
+    if V.current then V.go(V.current) end
+    task.defer(function()
+      if not (V.open and V.holder) then return end
+      local camera = workspace.CurrentCamera
+      local view = camera and camera.ViewportSize or Vector2.new(1920, 1080)
+      local size = V.holder.AbsoluteSize
+      local inset = UI.inset()
+      local centre = V.holder.AbsolutePosition + size / 2 + Vector2.new(0, inset.Y)
+      local x = math.clamp(centre.X, size.X / 2 + 4, math.max(size.X / 2 + 4, view.X - size.X / 2 - 4))
+      local y = math.clamp(centre.Y, size.Y / 2 + 4, math.max(size.Y / 2 + 4, view.Y - size.Y / 2 - 4))
+      if math.abs(x - centre.X) > 1 or math.abs(y - centre.Y) > 1 then
+        V.holder.Position = UDim2.fromScale(x / view.X, y / view.Y)
+      end
+    end)
+    if not Motion.reduced then
+      local target = scaleNow()
+      V.sizer.Scale = target * 0.965
+      Motion.to(V.sizer, "Scale", target, "snappy")
+      task.delay(0.6, snap)
+    else
+      task.defer(snap)
+    end
+    UI.sfx("open", 0.35)
+  else
+    if V.seekBox and V.seekBox:IsFocused() then V.seekBox:ReleaseFocus() end
+    UI.sfx("close", 0.3)
+  end
+  if Window.onShow then Window.onShow:fire(Window.anyOpen()) end
+end
+function V.toggle() V.show(not V.open) end
+function V.active() return Config.get("app.gui") == "atlanta" end
+function V.toggleActive() Window.toggleActive() end
+
+-- ---------------------------------------------------------------- notifications, drawn the way Atlanta/Library.lua does it
+-- Atlanta's native notification is a square black/grey 24 px strip with a left accent
+-- and a one-pixel progress line along the bottom. It enters from the left and stacks
+-- at x=20, just like library:notification().
+local toasts, toastGui = {}, nil
+local function toastPosition(index)
+  return UDim2.new(0, 20, 0, 72 + index * 28)
+end
+local function layoutToasts()
+  for index, item in ipairs(toasts) do
+    if item.holder and item.holder.Parent then
+      S.TweenService:Create(item.holder, TweenInfo.new(0.3, Enum.EasingStyle.Exponential, Enum.EasingDirection.InOut),
+        { Position = toastPosition(index) }):Play()
+    end
+  end
+end
+local function removeToast(item)
+  if item.dead then return end
+  item.dead = true
+  for index, other in ipairs(toasts) do
+    if other == item then table.remove(toasts, index); break end
+  end
+  if item.holder and item.holder.Parent then
+    local fadeInfo = TweenInfo.new(1, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
+    S.TweenService:Create(item.holder, fadeInfo, { AnchorPoint = Vector2.new(1, 0), BackgroundTransparency = 1 }):Play()
+    for _, child in ipairs(item.holder:GetDescendants()) do
+      if child:IsA("TextLabel") then
+        S.TweenService:Create(child, fadeInfo, { TextTransparency = 1, TextStrokeTransparency = 1 }):Play()
+      elseif child:IsA("Frame") then
+        S.TweenService:Create(child, fadeInfo, { BackgroundTransparency = 1 }):Play()
+      elseif child:IsA("ImageLabel") then
+        S.TweenService:Create(child, fadeInfo, { ImageTransparency = 1 }):Play()
+      elseif child:IsA("UIStroke") then
+        S.TweenService:Create(child, fadeInfo, { Transparency = 1 }):Play()
+      end
+    end
+    task.delay(1.05, function() if item.holder then item.holder:Destroy() end end)
+  end
+  layoutToasts()
+end
+local function showToast(opts)
+  if not toastGui or not toastGui.Parent then
+    toastGui = B.screen(999999, "AtlantaNotifications")
+    toastGui.IgnoreGuiInset = true
+    toastGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    toastGui:SetAttribute("OwnLetters", true)
+  end
+  local title = tostring(opts.title or "")
+  local body = opts.text ~= nil and tostring(opts.text) or ""
+  local message = (title ~= "" and body ~= "") and (title .. "  |  " .. body) or (title ~= "" and title or body)
+  if message == "" then message = "Notification" end
+
+  local holder = box(toastGui, { Name = "AtlantaToast", AnchorPoint = Vector2.new(1, 0),
+    Position = UDim2.new(0, 20, 0, 72 + (#toasts * 28)), Size = UDim2.new(0, 0, 0, 24),
+    AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = C.black, BorderSizePixel = 0, ZIndex = 20 })
+  local inline = box(holder, { Name = "Inline", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2),
+    BackgroundColor3 = C.outer, BorderSizePixel = 0, ZIndex = 21 })
+  local background = box(inline, { Name = "Background", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2),
+    BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 22 })
+  local gradient = Instance.new("UIGradient")
+  gradient.Color = ColorSequence.new(C.deep, C.panel)
+  gradient.Parent = background
+  text(background, "  " .. message .. "  ", { Name = "Message", Position = UDim2.fromOffset(0, -1),
+    Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, TextColor3 = C.text,
+    TextTruncate = Enum.TextTruncate.AtEnd, TextSize = 12, ZIndex = 23 })
+
+  local stripe = wear(box(holder, { Name = "Accent", Position = UDim2.fromOffset(2, 2),
+    Size = UDim2.new(0, 1, 1, -4), BorderSizePixel = 0, ZIndex = 24 }), "BackgroundColor3")
+  local stripeGradient = Instance.new("UIGradient")
+  stripeGradient.Rotation = 90
+  stripeGradient.Color = ColorSequence.new(Color3.new(1, 1, 1), rgb(167, 167, 167))
+  stripeGradient.Parent = stripe
+  local progress = wear(box(holder, { Name = "Progress", Position = UDim2.new(0, 2, 1, -3),
+    Size = UDim2.new(0, -4, 0, 1), BorderSizePixel = 0, ZIndex = 25 }), "BackgroundColor3")
+
+  local item = { holder = holder, progress = progress, dead = false }
+  toasts[#toasts + 1] = item
+  while #toasts > 5 do removeToast(toasts[1]) end
+  layoutToasts()
+  S.TweenService:Create(holder, TweenInfo.new(1, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut),
+    { AnchorPoint = Vector2.new(0, 0) }):Play()
+  local life = tonumber(opts.time) or 5
+  S.TweenService:Create(progress, TweenInfo.new(life, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut),
+    { Size = UDim2.new(1, -4, 0, 1) }):Play()
+  task.delay(life, function() removeToast(item) end)
+  return function() removeToast(item) end
+end
+local earlierToastHook = Window.toastHook
+Window.toastHook = function(opts)
+  -- Prefer Atlanta whenever its window is the one currently shown.
+  local atlantaActive = (B.Atlanta ~= nil and B.Atlanta.open == true) or Window.look() == "atlanta"
+  if atlantaActive then
+    local ok, taken = pcall(showToast, opts)
+    if ok and taken then return taken end
+    if not ok then B.fault("atlanta.toast", taken) end
+  end
+  if earlierToastHook then return earlierToastHook(opts) end
+  return nil
+end
+
+-- ---------------------------------------------------------------- the key list, drawn this way
+-- What Keys puts on screen while the hub is hidden, as atlanta draws its keybind list: the
+-- grey frame with the accent line, "keybinds" on its edge, and a row a key: [key] name, lit while on.
+function V.keyPanel(parent)
+  local panel, back, room = plate(parent, "KeysAtlanta")
+  local title = text(back, "keybinds", { Name = "Title", Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 0, 1), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 7 })
+  pad(room, 8, 2, 2, 2)
+  local inner = lined(box(room, { Name = "Inner", Size = UDim2.fromOffset(0, 0), AutomaticSize = Enum.AutomaticSize.XY, BackgroundColor3 = C.panel, ZIndex = 1 }), C.edge)
+  local least = Instance.new("UISizeConstraint")
+  least.MinSize = Vector2.new(166, 0)
+  least.Parent = inner
+  local body = box(inner, { Name = "Body", Size = UDim2.fromOffset(0, 0), AutomaticSize = Enum.AutomaticSize.XY, BackgroundTransparency = 1, ZIndex = 1 })
+  pad(body, 5, 8, 5, 8)
+  list(body, 2)
+  local api = { frame = panel, rows = {}, shape = nil }
+  local TS = S.TweenService
+  local INFO = TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+  local function light(row, on, animate)
+    row.on = on
+    unwear(row.key)
+    local goal = { key = on and accent() or C.dim, name = on and C.bright or C.text }
+    if animate and not Motion.reduced then
+      TS:Create(row.key, INFO, { TextColor3 = goal.key }):Play()
+      TS:Create(row.name, INFO, { TextColor3 = goal.name }):Play()
+      task.delay(0.32, function() if row.on and row.key.Parent then wear(row.key, "TextColor3") end end)
+    else
+      row.key.TextColor3, row.name.TextColor3 = goal.key, goal.name
+      if on then wear(row.key, "TextColor3") end
+    end
+    if row.state then row.state.Text = row.hold and "[hold]" or (on and "[on]" or "[off]") end
+  end
+  function api.forget() api.shape = nil end
+  function api.render(binds, moving)
+    local shape = B.Keys.shape(binds, moving, 12)
+    if shape == api.shape then
+      for _, bind in ipairs(binds) do
+        local row = api.rows[bind.id]
+        if row and row.on ~= bind.on then light(row, bind.on, true) end
+      end
+      return
+    end
+    api.shape = shape
+    local before = {}
+    for id, row in pairs(api.rows) do before[id] = row.on end
+    table.clear(api.rows)
+    for _, child in ipairs(body:GetChildren()) do
+      if child:IsA("GuiObject") then child:Destroy() end
+    end
+    title.Text = moving and "keybinds  (drag, then lock)" or "keybinds"
+    if #binds == 0 then
+      text(body, "nothing bound yet", { Size = UDim2.fromOffset(0, 14), AutomaticSize = Enum.AutomaticSize.X, TextColor3 = C.dim, LayoutOrder = 1 })
+      return
+    end
+    for index, bind in ipairs(binds) do
+      if index > 12 then
+        text(body, "+" .. (#binds - 12) .. " more", { Size = UDim2.fromOffset(0, 14), AutomaticSize = Enum.AutomaticSize.X, TextColor3 = C.dim, LayoutOrder = index })
+        break
+      end
+      local line = box(body, { Name = "Bind_" .. bind.id, Size = UDim2.fromOffset(0, 14), AutomaticSize = Enum.AutomaticSize.X, BackgroundTransparency = 1, LayoutOrder = index })
+      list(line, 5, true)
+      local key = text(line, shown(Config.keyLabel(bind.key)), { Name = "Key", Size = UDim2.fromOffset(0, 14), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 1,
+        TextColor3 = C.dim })
+      local name = text(line, shown(bind.label), { Size = UDim2.fromOffset(0, 14), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 2 })
+      local state
+      if bind.kind == "toggle" then
+        state = text(line, "", { Size = UDim2.fromOffset(0, 14), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 3, TextColor3 = C.dim })
+      end
+      local row = { key = key, name = name, state = state, hold = bind.mode == "hold" }
+      api.rows[bind.id] = row
+      local was = before[bind.id]
+      light(row, was == nil and bind.on or was, false)
+      if was ~= nil and was ~= bind.on then light(row, bind.on, true) end
+    end
+  end
+  return api
+end
+
+-- ---------------------------------------------------------------- the kit (src/07): tabs that draw themselves, in this look
+local KIT_ROLES = { card = C.panel, field = C.field, hover = C.fieldHi, line = C.black, back = C.deep, text = C.text, dim = C.dim, faint = C.faint,
+  onAccent = Color3.new(1, 1, 1), good = rgb(82, 214, 160), bad = rgb(255, 101, 119) }
+local kit = { look = "atlanta", radius = 0, small = 0, size = 12 }
+function kit.owns(frame) return V.gui ~= nil and frame:IsDescendantOf(V.gui) end
+function kit.color(role)
+  if role == "accent" then return accent(), 0 end
+  return KIT_ROLES[role] or C.text, 0
+end
+function kit.paint(instance, property, role)
+  unwearOne(instance, property)
+  if role == "accent" then wear(instance, property) else instance[property] = KIT_ROLES[role] or C.text end
+end
+function kit.fill(instance, role)
+  kit.paint(instance, "BackgroundColor3", role)
+  instance.BackgroundTransparency = 0
+end
+function kit.clear(instance) instance.BackgroundTransparency = 1 end
+function kit.font(bold) if not FONT then pickFont() end return bold and BOLD or FONT end
+function kit.text(parent, value, props, bold, size)
+  local all = { TextSize = size or 12, TextTruncate = Enum.TextTruncate.AtEnd }
+  if props then for key, v in pairs(props) do all[key] = v end end
+  return text(parent, value, all, bold)
+end
+function kit.entry(parent, size) return entryBox(parent, size or 12) end
+function kit.outline(frame) return lined(frame, C.black) end
+function kit.corner() return nil end
+function kit.menu(anchor, items)
+  local rows, map = {}, {}
+  for _, item in ipairs(items) do
+    if type(item) == "table" then
+      rows[#rows + 1] = { shown(item.label), item.checked == true }
+      map[#rows] = item
+    end
+  end
+  if #rows == 0 then return end
+  openList(anchor, rows, function(index)
+    local item = map[index]
+    if item and item.run then B.try("atlanta.menu", item.run) end
+    return item ~= nil and item.keepOpen == true
+  end, false)
+end
+V.kit = kit
+Window.kits.atlanta = kit
+
+-- ---------------------------------------------------------------- the watermark
+-- atlanta's watermark, top left: the grey frame and accent line, the hub's name, who is playing,
+-- the game, frames a second, ping and the time. A click opens the menu.
+local mark
+local function watermarkWanted() return V.active() and Config.get("app.atlanta.watermark") ~= false and Config.get("app.island") ~= false end
+function V.watermark()
+  if not Window.hud then return end
+  if not watermarkWanted() then
+    if mark then mark.frame.Visible = false end
+    return
+  end
+  if not mark then
+    local frame, _, room = plate(Window.hud, "AtlantaWatermark")
+    local sizer = Instance.new("UIScale"); sizer.Parent = frame
+    pad(room, 3, 2, 2, 2)
+    local inner = lined(box(room, { Size = UDim2.fromOffset(0, 19), AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = C.inline }), C.rim)
+    local line = box(inner, { Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, BackgroundTransparency = 1 })
+    pad(line, 0, 7, 0, 7)
+    list(line, 0, true)
+    wear(text(line, "ecstasy", { Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 1 }), "TextColor3")
+    local rest = text(line, "", { Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 2 })
+    local click = hit(frame, { ZIndex = 9 })
+    click.Activated:Connect(B.safe("atlanta.watermark", function() V.show(true) end))
+    local status = B.Registry and B.Registry.status and B.Registry.status() or {}
+    local where = shown(status.name or "universal")
+    local who = shown(B.LP.Name)
+    local function seat()
+      local inset = UI.inset()
+      sizer.Scale = scaleNow()
+      frame.Position = UDim2.fromOffset(12, math.max(inset.Y, 0) + 10)
+    end
+    seat()
+    mark = { frame = frame, seat = seat }
+    Motion.every(function()
+      if not frame.Visible then return end
+      local hud = B.Hud
+      local fps = hud and hud.fps and math.floor(hud.fps() + 0.5) or 0
+      local ping = hud and hud.ping and math.floor(hud.ping() + 0.5) or 0
+      rest.Text = string.format(" | %s | %s | %d fps | %d ms | %s", who, where, fps, ping, os.date("%H:%M"))
+    end, 2, "atlanta.watermark")
+    Config.on("app.scale", function() if mark then mark.seat() end end)
+  end
+  mark.frame.Visible = true
+end
+
+-- ---------------------------------------------------------------- notifications
+-- Small boxes in the top right, drawn the way the rest of atlanta is: the grey frame, the accent
+-- line along the top, the title in the accent, a line or two under it. They stack downward, slide in,
+-- and fade out by themselves. V.notify(title, text, tone, seconds): tone is nil (accent), "good",
+-- "warn" or "bad". Used by the chat commands (dahood_chat.lua); drawn in this style in every look.
+local NOTE_W, NOTE_MAX = 236, 5
+local NOTE_TONES = { good = rgb(110, 220, 130), warn = rgb(255, 176, 64), bad = rgb(255, 84, 84) }
+local noteHolder, noteScale
+local notes, noteSerial = {}, 0
+local function noteSeat()
+  if not (noteHolder and noteHolder.Parent) then return end
+  noteScale.Scale = scaleNow()
+  noteHolder.Position = UDim2.new(1, -12, 0, math.max(UI.inset().Y, 0) + 10)
+end
+local function noteDismiss(note)
+  if note.gone then return end
+  note.gone = true
+  local at = table.find(notes, note)
+  if at then table.remove(notes, at) end
+  Motion.tween(0.25, Motion.ease.inCubic, function(p)
+    if note.card.Parent then
+      note.card.GroupTransparency = p
+      note.card.Position = UDim2.fromOffset(math.floor(30 * p), 0)
+    end
+  end, function() if note.wrap.Parent then note.wrap:Destroy() end end)
+end
+function V.notify(title, body, tone, seconds)
+  if not Window.hud then return end
+  if not (noteHolder and noteHolder.Parent) then
+    noteHolder = box(Window.hud, { Name = "AtlantaNotes", AnchorPoint = Vector2.new(1, 0), Size = UDim2.fromOffset(NOTE_W, 0), AutomaticSize = Enum.AutomaticSize.Y,
+      BackgroundTransparency = 1, ZIndex = 30 })
+    noteScale = Instance.new("UIScale"); noteScale.Parent = noteHolder
+    local layout = list(noteHolder, 5)
+    layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+    noteSeat()
+    Config.on("app.scale", noteSeat)
+    if workspace.CurrentCamera then workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(noteSeat) end
+  end
+  noteSerial += 1
+  local wrap = box(noteHolder, { Name = "Note", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = noteSerial })
+  local card = Instance.new("CanvasGroup")
+  card.Name = "Card"
+  card.BorderSizePixel = 0
+  card.BackgroundColor3 = C.outer
+  card.Size = UDim2.new(1, 0, 0, 0)
+  card.AutomaticSize = Enum.AutomaticSize.Y
+  card.GroupTransparency = 1
+  card.Position = UDim2.fromOffset(30, 0)
+  card.ZIndex = 30
+  lined(card, C.black)
+  card.Parent = wrap
+  crownOn(card)
+  pad(card, 4, 2, 2, 2)
+  local inner = lined(box(card, { Name = "Inner", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = C.inline }), C.rim)
+  pad(inner, 5, 8, 6, 8)
+  list(inner, 2)
+  local head = text(inner, shown(title), { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, LayoutOrder = 1 }, true)
+  if NOTE_TONES[tone] then head.TextColor3 = NOTE_TONES[tone] else wear(head, "TextColor3") end
+  if body and body ~= "" then
+    text(inner, tostring(body), { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, TextColor3 = C.text, LayoutOrder = 2 })
+  end
+  local note = { wrap = wrap, card = card }
+  notes[#notes + 1] = note
+  while #notes > NOTE_MAX do noteDismiss(notes[1]) end
+  Motion.tween(0.22, Motion.ease.outCubic, function(p)
+    if card.Parent and not note.gone then
+      card.GroupTransparency = 1 - p
+      card.Position = UDim2.fromOffset(math.floor(30 * (1 - p)), 0)
+    end
+  end)
+  task.delay(seconds or 3.5, function() if B.alive then noteDismiss(note) end end)
+  return note
+end
+
+-- switching looks: the other one is closed and this one opened
+function V.start()
+  Config.define("app.gui", "ecstasy")
+  Config.define("app.atlanta.accent", ACCENT)
+  Config.define("app.atlanta.x", 0.5)
+  Config.define("app.atlanta.y", 0.5)
+  Config.define("app.atlanta.w", W)
+  Config.define("app.atlanta.h", H)
+  Config.define("app.atlanta.font", "tahoma")
+  Config.define("app.atlanta.textSize", 100)
+  Config.define("app.atlanta.watermark", true)
+  Config.define("app.askLook", true)
+  Config.define("app.gameVisuals", true)
+  Config.on("app.gui", function(look)
+    if look == "atlanta" then
+      Window.show(false)
+      V.show(true)
+    else
+      V.show(false)
+    end
+    V.watermark()
+  end)
+  Config.on("app.atlanta.font", refont)
+  Config.on("app.atlanta.textSize", refont)
+  Motion.every(sweepTyped, 0.1, "atlanta.sweep")
+  Config.on("app.atlanta.watermark", function() V.watermark() end)
   Config.on("app.island", function() V.watermark() end)
   -- a tab added or taken away later (a game's tabs) shows up here as well
   local rebuildNav = Window.rebuildNav
@@ -35651,8 +37626,8 @@ local function ragebotPage(hub)
             shownNow[#shownNow + 1] = player
             local row = UI.frame(list, { Name = player.Name, Size = UDim2.new(1, 0, 0, 46), LayoutOrder = index })
             UI.frame(row, { Size = UDim2.new(1, -28, 0, 1), Position = UDim2.fromOffset(14, 0), Theme = { BackgroundColor3 = "ink", BackgroundTransparency = "strokeA" } })
-            local face = UI.new("ImageLabel", { Size = UDim2.fromOffset(30, 30), Position = UDim2.new(0, 14, 0.5, 0), AnchorPoint = Vector2.new(0, 0.5), BackgroundTransparency = 0.9,
-              Theme = { BackgroundColor3 = "ink" }, Image = "rbxthumb://type=AvatarHeadShot&id=" .. player.UserId .. "&w=150&h=150", Parent = row })
+            local face = UI.new("ImageLabel", { Size = UDim2.fromOffset(30, 30), Position = UDim2.new(0, 14, 0.5, 0), AnchorPoint = Vector2.new(0, 0.5), BackgroundTransparency = 0.9, ImageTransparency = 0, Visible = true, ZIndex = 3,
+              Theme = { BackgroundColor3 = "ink" }, Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(player.UserId) .. "&w=150&h=150", Parent = row })
             UI.corner(face, true)
             UI.text(row, player.DisplayName, "label", "ink", { Position = UDim2.fromOffset(56, 6), Size = UDim2.new(1, -250, 0, 18), AutomaticSize = Enum.AutomaticSize.None,
               TextTruncate = Enum.TextTruncate.AtEnd })
@@ -35940,10 +37915,13 @@ local function playerPage(hub)
         for index, player in ipairs(players) do
           if player ~= B.LP and (wanted == "" or string.find(string.lower(player.Name), wanted, 1, true) or string.find(string.lower(player.DisplayName), wanted, 1, true)) then
             matches += 1
-            local row = UI.frame(list, { Name = player.Name, Size = UDim2.new(1, 0, 0, 46), LayoutOrder = index })
+            local atlantaRows = Window.look() == "atlanta" or (B.Atlanta ~= nil and B.Atlanta.open == true)
+            local row = UI.frame(list, { Name = player.Name, Size = UDim2.new(1, 0, 0, atlantaRows and 54 or 46), LayoutOrder = index,
+              BackgroundTransparency = atlantaRows and 0.94 or 1 })
+            if atlantaRows then UI.corner(row, 8) end
             UI.frame(row, { Size = UDim2.new(1, -28, 0, 1), Position = UDim2.fromOffset(14, 0), Theme = { BackgroundColor3 = "ink", BackgroundTransparency = "strokeA" } })
-            local face = UI.new("ImageLabel", { Size = UDim2.fromOffset(30, 30), Position = UDim2.new(0, 14, 0.5, 0), AnchorPoint = Vector2.new(0, 0.5), BackgroundTransparency = 0.9,
-              Theme = { BackgroundColor3 = "ink" }, Image = "rbxthumb://type=AvatarHeadShot&id=" .. player.UserId .. "&w=150&h=150", Parent = row })
+            local face = UI.new("ImageLabel", { Size = UDim2.fromOffset(30, 30), Position = UDim2.new(0, 14, 0.5, 0), AnchorPoint = Vector2.new(0, 0.5), BackgroundTransparency = 0.9, ImageTransparency = 0, Visible = true, ZIndex = 3,
+              Theme = { BackgroundColor3 = "ink" }, Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(player.UserId) .. "&w=150&h=150", Parent = row })
             UI.corner(face, true)
             UI.text(row, player.DisplayName, "label", "ink", { Position = UDim2.fromOffset(56, 6), Size = UDim2.new(1, -480, 0, 18), AutomaticSize = Enum.AutomaticSize.None,
               TextTruncate = Enum.TextTruncate.AtEnd })
@@ -40588,7 +42566,7 @@ local function start()
       local button = look and look.modal
       if button and button.Parent and button.Visible and look.open ~= true then button.Visible = false end
     end
-    stale(Window); stale(B.Unnamed); stale(B.Novoline); stale(B.Vaderpaste)
+    stale(Window); stale(B.Unnamed); stale(B.Novoline); stale(B.Vaderpaste); stale(B.Atlanta)
     local hunt = DH.hunt
     if hunt and hunt.stale then hunt.stale() end
   end, "dahood.modalsweep")
@@ -43138,7 +45116,7 @@ local function build()
   local kit = Window.activeKit()
   if kit.look == "novoline" and B.Novoline and B.Novoline.parts then return buildNovoline(kit) end
   if kit.look == "ecstasy" then return buildEcstasy(kit) end
-  local square = (kit.look == "unnamed" or kit.look == "vaderpaste")
+  local square = (kit.look == "unnamed" or (kit.look == "vaderpaste" or kit.look == "atlanta"))
   local holder = Instance.new("CanvasGroup")
   holder.Name = "Hunt"
   holder.BackgroundTransparency, holder.BorderSizePixel = 1, 0
@@ -45670,7 +47648,7 @@ end
 -- the live picture: the gun turning on a stand, in the skin picked (or the one under the pointer)
 local function preview(holder)
   local kit = Window.kit(holder)
-  local square = (kit.look == "unnamed" or kit.look == "vaderpaste")
+  local square = (kit.look == "unnamed" or (kit.look == "vaderpaste" or kit.look == "atlanta"))
   local stage = frame(holder, { Name = "Stage", Size = UDim2.new(1, 0, 1, -6), ClipsDescendants = true })
   kit.fill(stage, "field")
   if square then kit.outline(stage) else kit.corner(stage, kit.small) end
@@ -45759,7 +47737,7 @@ end
 -- the list of one gun's skins: search, rarity colours, a mark on the one worn, hover to preview
 local function picker(holder)
   local kit = Window.kit(holder)
-  local square = (kit.look == "unnamed" or kit.look == "vaderpaste")
+  local square = (kit.look == "unnamed" or (kit.look == "vaderpaste" or kit.look == "atlanta"))
   local field = frame(holder, { Name = "Search", Size = UDim2.new(1, -96, 0, 30) })
   kit.fill(field, "field")
   if square then kit.outline(field) else kit.corner(field, kit.small) end
@@ -47837,6 +49815,7 @@ local function boot()
   if B.Unnamed then B.Unnamed.start() end
   if B.Novoline then B.Novoline.start() end
   if B.Vaderpaste then B.Vaderpaste.start() end
+  if B.Atlanta then B.Atlanta.start() end
   Window.build()
   -- the game is looked up first: its module can ask for Universal not to be loaded at all
   if B.Registry then B.try("registry.pick", B.Registry.pick) end
@@ -47871,6 +49850,7 @@ local function boot()
     if B.Unnamed then B.try("unnamed.watermark", B.Unnamed.watermark) end
     if B.Novoline and B.Novoline.active() then B.try("novoline.island", B.Novoline.island) end
     if B.Vaderpaste then B.try("vader.watermark", B.Vaderpaste.watermark) end
+    if B.Atlanta then B.try("atlanta.watermark", B.Atlanta.watermark) end
     if B.Keys then B.try("keys.hud", B.Keys.hud) end
     if B.Registry then B.try("registry.announce", B.Registry.announce) end
   end
