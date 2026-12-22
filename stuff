@@ -18204,88 +18204,7 @@ B.pages[#B.pages + 1] = function()
   fs.mkdir(CACHE)
   fs.mkdir(ART)
   task.defer(function() if B.alive and B.Card then B.Card.start() end end)
-  Window.page({ id = "music", title = "Music", icon = "music", group = "Hub", order = 870, eyebrow = "Your music, while you play", build = function(page)
-    -- (stage: in a look whose Music tab has the player as its stage, Novoline's, this one is that)
-    local now = page:section({ title = "Now playing", icon = "disc-3", full = true, stage = true })
-    now:custom({ height = 214, name = "Player", build = function(f) Music.viewPlayer(f) end })
-    local words = page:section({ title = "Lyrics", icon = "message-circle", full = true, desc = "Every word as it is sung. Click a line to go to it." })
-    words:custom({ height = 260, name = "Lyrics", build = Music.viewLyrics })
-    local find = page:section({ title = "Find music", icon = "search", full = true, desc = "SoundCloud songs start in a few seconds and are kept, so they start at once next time." })
-    find:custom({ height = 420, name = "Search", build = Music.viewSearch })
-    local queue = page:section({ title = "Queue", icon = "list-music", column = 1 })
-    queue:custom({ height = 260, name = "Queue", build = Music.viewQueue })
-    queue:button({ label = "Clear the queue", tip = "Removes every song from the queue.", text = "Clear", bindable = false, run = function() Music.clearQueue() end })
-    local liked = page:section({ title = "Liked", icon = "heart", column = 2 })
-    liked:custom({ height = 260, name = "Liked", build = Music.viewLiked })
-    liked:button({ label = "Play every liked song", tip = "Plays all your liked songs.", text = "Play", bindable = false, run = function() Music.playList(Config.get("music.liked") or {}) end })
-    local lists = page:section({ title = "Playlists", icon = "library", column = 1 })
-    lists:custom({ height = 300, name = "Playlists", build = Music.viewPlaylists })
-    local recent = page:section({ title = "Played lately", icon = "history", column = 2 })
-    recent:custom({ height = 300, name = "History", build = Music.viewHistory })
-    local sound = page:section({ title = "Sound", icon = "sliders-horizontal", column = 1 })
-    sound:slider({ id = "music.volume", label = "Volume", tip = "How loud the music is.", min = 0, max = 200, step = 1, default = 60, suffix = "%" })
-    sound:toggle({ id = "music.muteGame", label = "Mute the game", desc = "Only the music and the menu are heard.", default = false })
-    sound:slider({ id = "music.gameVolume", label = "Game volume", desc = "How loud the game itself is. 0: silent.", min = 0, max = 100, step = 1, default = 100, suffix = "%" })
-    sound:slider({ id = "music.speed", label = "Speed", tip = "How fast the song plays.", min = 50, max = 200, step = 5, default = 100, suffix = "%" })
-    sound:toggle({ id = "music.keepPitch", label = "Keep the pitch", desc = "Faster or slower without the voice going high or low.", default = false, bindable = false })
-    sound:slider({ id = "music.bass", label = "Bass", tip = "More or less low end.", min = -10, max = 20, step = 1, default = 0, suffix = " dB" })
-    sound:slider({ id = "music.mid", label = "Middle", tip = "More or less middle.", min = -10, max = 10, step = 1, default = 0, suffix = " dB" })
-    sound:slider({ id = "music.treble", label = "Treble", tip = "More or less high end.", min = -10, max = 10, step = 1, default = 0, suffix = " dB" })
-    sound:slider({ id = "music.reverb", label = "Echo", tip = "Adds room sound.", min = 0, max = 100, step = 5, default = 0, suffix = "%" })
-    sound:toggle({ id = "music.even", label = "Even loudness", desc = "Quiet and loud songs end up closer.", default = false, bindable = false })
-    sound:slider({ id = "music.fade", label = "Crossfade", desc = "Songs blend into the next. 0: off.", min = 0, max = 10, step = 1, default = 0, suffix = " s" })
-    local player = page:section({ title = "Player", icon = "settings-2", column = 2 })
-    player:button({ id = "music.toggle", label = "Play / pause", tip = "Plays or pauses the song.", text = "Toggle", run = function() Music.front().toggle() end })
-    player:button({ id = "music.next", label = "Next song", tip = "Skips to the next song.", text = "Next", run = function() Music.front().next() end })
-    player:button({ id = "music.previous", label = "Song before", tip = "Goes back a song.", text = "Back", run = function() Music.front().previous() end })
-    player:button({ id = "music.size", label = "Big / small player", tip = "Switches the on-screen player's size.", text = "Switch", run = function() if B.Card then B.Card.toggleMode() end end })
-    player:button({ id = "music.like", label = "Like this song", tip = "Adds the song to your liked list.", text = "Like", run = function() local track = Music.front().track(); if track then Music.like(track, not Music.liked(track)) end end })
-    player:toggle({ id = "music.autoplay", label = "Keep playing", desc = "When the queue ends, songs like the last one play.", default = true, bindable = false })
-    player:toggle({ id = "music.resume", label = "Pick up where you were", desc = "The queue and the song come back next time.", default = true, bindable = false })
-    player:toggle({ id = "music.announce", label = "Show each new song", tip = "A message when a new song starts.", default = true, bindable = false })
-    local look = page:section({ title = "Look", icon = "palette", column = 1 })
-    look:toggle({ id = "music.mini", label = "Player on screen", desc = "While the menu is shut. Tap its cover: big or small.", default = true, bindable = false })
-    look:toggle({ id = "music.island", label = "Island", desc = "The line being sung, at the top of the screen.", default = true, bindable = false })
-    look:segmented({ id = "music.visual", label = "Bars", tip = "How the music bars look.", options = { { "bars", "Bars" }, { "off", "Off" } }, default = "bars" })
-    look:toggle({ id = "music.tint", label = "Cover colour", desc = "The player takes the colour of the cover.", default = true, bindable = false })
-    look:toggle({ id = "music.lyrics", label = "Lyrics", desc = "Looked up for each song (LRCLIB, NetEase).", default = true, bindable = false })
-    look:slider({ id = "music.lyricsShift", label = "Lyrics timing", desc = "Up: the words come sooner.", min = -2000, max = 2000, step = 100, default = 0, suffix = " ms" })
-    local pc = page:section({ title = "Music on this PC", icon = "monitor", column = 2, desc = "Spotify, Apple Music or a browser, worked from here." })
-    pc:toggle({ id = "music.pc", label = "Show what this PC plays", tip = "Shows Spotify or browser music in the game.", default = false, bindable = false })
-    local pcLine = pc:note({ icon = "info", text = "" })
-    pc:button({ label = "Set up (copies a command)", tip = "Copies the command that sets up PC music.", text = "Set up", bindable = false, run = function()
-      local command, why = B.PC.install()
-      if not command then
-        Window.toast({ title = "Could not set it up", text = tostring(why), icon = "triangle-alert", tone = "bad" })
-        return
-      end
-      Config.set("music.pc", true)
-      B.clipboard(command)
-      Window.toast({ title = "Command copied", text = "Press Win+R, paste it, press Enter.", icon = "clipboard", time = 6 })
-    end })
-    pc:button({ label = "Close the helper", tip = "Stops the PC music helper.", text = "Close", bindable = false, run = function() B.PC.send("quit") end })
-    Motion.every(function()
-      if pcLine.frame.Parent and Window.showing("music") then pcLine.set(B.PC.describe()) end
-    end, 2, "music.pcLine")
-    local keep = page:section({ title = "Kept songs", icon = "hard-drive", column = 2 })
-    keep:slider({ id = "music.cacheMb", label = "Keep up to", desc = "Songs kept on disk start at once next time. All the way right: no limit.", min = 100,
-      max = Music.CACHE_ANY, step = 100, default = 800, curve = 2.6, valueWidth = 84, format = function(v)
-        if v >= Music.CACHE_ANY then return "No limit" end
-        return v >= 1000 and string.format("%.1f GB", v / 1000) or (util.comma(v) .. " MB")
-      end })
-    local line = keep:note({ icon = "info", text = "" })
-    keep:button({ label = "Clear kept songs", tip = "Deletes downloaded songs to free space.", text = "Clear", style = "danger", bindable = false, run = function()
-      Music.clearCache()
-      Window.toast({ title = "Kept songs cleared", icon = "trash-2" })
-    end })
-    Motion.every(function()
-      if not (line.frame.Parent and Window.showing("music")) then return end
-      local size, count = Music.cacheSize()
-      local mb = size / 1048576
-      local amount = mb >= 1024 and string.format("%.2f GB", mb / 1024) or string.format("%.0f MB", mb)
-      line.set(string.format("%d songs kept, %s. Your own files go in workspace/Ecstasy/music.", count, amount))
-    end, 0.5, "music.cacheLine")
-  end })
+  -- Music tab removed - use the Spotify-style popout player instead
 end
 end
 do -- 45a_quiet.lua
@@ -40132,6 +40051,7 @@ end
 
 DH.parts[#DH.parts + 1] = { id = "bounty", start = start, ragebot = ragebot }
 end
+--[[ CASH FARM MODULE COMMENTED OUT - REMOVE THIS LINE AND THE ONE AT LINE 40667 TO RE-ENABLE
 do -- dahood_cash.lua
 -- ============================================================================
 --  Da Hood     the cash round
@@ -40746,6 +40666,7 @@ end
 
 DH.parts[#DH.parts + 1] = { id = "cash", start = start, page = page }
 end
+--]] -- END CASH FARM MODULE COMMENT
 do -- dahood_chat.lua
 -- ============================================================================
 --  Da Hood     chat commands
