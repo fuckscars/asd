@@ -14306,18 +14306,27 @@ end
 -- (what it has seen while a target was held, and what it turned: the "What it caught" button reads these)
 local stats = { seen = {}, turned = {} }
 Silent.stats = stats
+-- (a game can cast thousands of rays a frame. Turning every one of them into a long ray at the target is what froze the game with "Redirect every
+-- ray" on: each short ground / movement / hit-check ray became a map-long cast. So a turn costs from a small budget per frame, and "every ray" now
+-- only drops the aim-direction test: a short ray is turned only if it starts at the camera and does not point down, the way a shot does.)
+local BUDGET = 30
+local spent = 0
 local function redirect(origin, direction, method, unit)
   stats.seen[method] = (stats.seen[method] or 0) + 1
+  if spent >= BUDGET then return nil end
   local length = direction.Magnitude
-  -- (the ray of a gun runs the way you aim, and is long; the ground under your feet, a door check are not. "Every ray" skips the second test.
-  -- A camera ray (ViewportPointToRay, ScreenPointToRay) is a UNIT ray: its direction is 1 long by definition, so that test turned all of
-  -- them away, 2828 seen and none turned in the report, and a game that builds its shot from the cursor was never redirected.)
+  -- (the ray of a gun runs the way you aim, and is long; the ground under your feet, a door check are not.
+  -- A camera ray (ViewportPointToRay, ScreenPointToRay) is a UNIT ray: its direction is 1 long by definition, so that test must skip it.)
   if length < 0.001 then return nil end
-  if not unit and length < (O.everyRay and 3 or 10) then return nil end
+  if not unit and length < 10 then
+    if not O.everyRay or length < 3 then return nil end
+    if (origin - camPos).Magnitude > 8 or direction.Y / length < -0.7 then return nil end
+  end
   if not O.everyRay and direction.Unit:Dot(cursorDir) < 0.5 then return nil end
   local to = aimPos - origin
   local distance = to.Magnitude
   if distance < 0.001 then return nil end
+  spent += 1
   stats.turned[method] = (stats.turned[method] or 0) + 1
   if unit then return (to / distance) * length end        -- still a unit ray, now pointing at the target
   return (to / distance) * math.max(length, distance * 1.05)
@@ -14524,6 +14533,7 @@ local function partOf(entry)
 end
 
 local function step()
+  spent = 0
   cam = workspace.CurrentCamera
   if not cam then aimPos, aimPart, Silent.target = nil, nil, nil; return end
   camPos = cam.CFrame.Position
