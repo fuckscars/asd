@@ -29881,11 +29881,19 @@ function DH.knockAt(shots, health, armor) return sureAt(shots, health, armor) en
 -- rate of turning it has shown), or, for a body hopping about inside a few studs, the middle of
 -- where it has been, which the 22 studs of slack on a hit cover. A body is "there" for as long as
 -- it has been on that path, or within reach of where it is now.
+-- One answer per track per frame: pick, the stay and the shot were each fitting the same samples.
+local resolveCache = setmetatable({}, { __mode = "k" })
 function DH.resolve(track, now, lead)
-  local count = track and #track or 0
-  if count == 0 or now - track[count][1] > 0.25 then return { present = false, kind = "gone", age = 0 } end
-  local last = track[count]
   lead = lead or SEEN_LATE
+  local cached = track and resolveCache[track]
+  if cached and cached.now == now and cached.lead == lead then return cached.out end
+  local function finish(out)
+    if track then resolveCache[track] = { now = now, lead = lead, out = out } end
+    return out
+  end
+  local count = track and #track or 0
+  if count == 0 or now - track[count][1] > 0.25 then return finish({ present = false, kind = "gone", age = 0 }) end
+  local last = track[count]
   -- a straight line through the samples from `first` on: where its middle is, how fast it goes, and
   -- how far the worst sample is off it
   local function line(first)
@@ -29979,11 +29987,23 @@ function DH.resolve(track, now, lead)
     end
     return false
   end
+  -- A step that arrived faster than anything flies is a hop, not a path. Fitting a line or a
+  -- parabola through it cannot say where the server has the body, and that fit is what a stay
+  -- then spends its tries on. The region below is where a hop is claimed.
+  local hopping = false
+  for index = count, 2, -1 do
+    if last[1] - track[index][1] > 0.12 then break end
+    local dt = track[index][1] - track[index - 1][1]
+    if dt > 1e-4 then
+      local moved = (track[index][2] - track[index - 1][2]).Magnitude
+      if moved > HIT_SLACK and moved > FLY_MAX * dt then hopping = true; break end
+    end
+  end
   -- The longest recent stretch that is one path. A straight one that is drawn cleanly first
   -- (standing still is one too); then a curve, which is also what a fast straight one drawn
   -- roughly is taken as, since a straight line allowed that much roughness would pass for a turn;
   -- then the last few frames of a body that has only just set off.
-  if not straight({ WINDOW, 0.3 }, 0) then
+  if not hopping and not straight({ WINDOW, 0.3 }, 0) then
     for _, seconds in ipairs({ 0.35, 0.25, 0.15 }) do
       local first = from(seconds)
       if count - first + 1 >= 6 then
@@ -30037,7 +30057,7 @@ function DH.resolve(track, now, lead)
   end
   out.age = now - out.since
   out.shift = out.aim - last[2]
-  return out
+  return finish(out)
 end
 
 -- ---------------------------------------------------------------- reading the game
@@ -34854,6 +34874,20 @@ local function start(hub)
       if wait > 0 and not (held and state == "up") then
         pin("void")
         setStatus((state == "shield" and "waiting: " or "killing: ") .. name .. " (void)")
+        return
+      end
+      -- Come out only when the claim sits inside the slack the server takes. A jitter whose middle
+      -- is farther off than that, or a path whose samples already miss by more, is a stay of
+      -- ARRIVE plus every retry and then nothing: the body was in the open the whole time.
+      local shift = seen.shift and seen.shift.Magnitude or math.huge
+      local spread = seen.spread or math.huge
+      local spot = seen.haunt ~= nil or (seen.present and (
+        seen.kind == "still"
+        or (seen.kind == "moving" and spread <= HIT_SLACK)
+        or (seen.kind == "jitter" and spread <= HIT_SLACK and shift <= HIT_SLACK)))
+      if not spot then
+        pin("void")
+        setStatus("waiting: " .. name .. " (not holding still, void)")
         return
       end
       -- at where the server has it: for one that is moving, that far along its path
