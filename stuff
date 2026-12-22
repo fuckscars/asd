@@ -2496,6 +2496,7 @@ end
 local byKey = {}
 local function keyName(input)
   if input.UserInputType == Enum.UserInputType.Keyboard then return input.KeyCode.Name end
+  if input.UserInputType == Enum.UserInputType.MouseButton1 then return "MouseButton1" end
   if input.UserInputType == Enum.UserInputType.MouseButton2 then return "MouseButton2" end
   if input.UserInputType == Enum.UserInputType.MouseButton3 then return "MouseButton3" end
   return nil
@@ -2573,7 +2574,7 @@ function Config.isActive(id)
   return at ~= nil and os.clock() - at < 0.6
 end
 local SHORT = { LeftControl = "LCtrl", RightControl = "RCtrl", LeftShift = "LShift", RightShift = "RShift", LeftAlt = "LAlt", RightAlt = "RAlt",
-  MouseButton2 = "RMB", MouseButton3 = "MMB", Return = "Enter", Backspace = "Bksp", CapsLock = "Caps", Escape = "Esc", Delete = "Del",
+  MouseButton1 = "LMB", MouseButton2 = "RMB", MouseButton3 = "MMB", Return = "Enter", Backspace = "Bksp", CapsLock = "Caps", Escape = "Esc", Delete = "Del",
   Insert = "Ins", PageUp = "PgUp", PageDown = "PgDn", Semicolon = ";", Quote = "'", Comma = ",", Period = ".", Slash = "/", BackSlash = "\\",
   LeftBracket = "[", RightBracket = "]", Minus = "-", Equals = "=", Backquote = "`", Space = "Space", Unknown = "None",
   One = "1", Two = "2", Three = "3", Four = "4", Five = "5", Six = "6", Seven = "7", Eight = "8", Nine = "9", Zero = "0" }
@@ -2647,6 +2648,7 @@ end
 -- true while the key bound to `id` (or `key`) is physically down
 function Config.keyDown(key)
   if not key then return false end
+  if key == "MouseButton1" then return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) end
   if key == "MouseButton2" then return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) end
   if key == "MouseButton3" then return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton3) end
   local ok, code = pcall(function() return Enum.KeyCode[key] end)
@@ -20919,11 +20921,11 @@ local ROWS = {
   { k("CapsLock", 1.75), k("A"), k("S"), k("D"), k("F"), k("G"), k("H"), k("J"), k("K"), k("L"), k("Semicolon"), k("Quote"), k("Return", 2.25) },
   { k("LeftShift", 2.25), k("Z"), k("X"), k("C"), k("V"), k("B"), k("N"), k("M"), k("Comma"), k("Period"), k("Slash"), k("RightShift", 2.75) },
   { k("LeftControl", 1.5), k("LeftAlt", 1.25), k("Space", 5.5), k("RightAlt", 1.25), k("RightControl", 1.5), k("Left"), k("Up"), k("Down"), k("Right") },
-  { k("Insert", 1.25), k("Delete", 1.25), k("Home", 1.25), k("End", 1.25), k("PageUp", 1.25), k("PageDown", 1.25), gap(0.5), k("MouseButton2", 2.25), k("MouseButton3", 2.25) },
+  { k("Insert", 1.25), k("Delete", 1.25), k("Home", 1.25), k("End", 1.25), k("PageUp", 1.25), k("PageDown", 1.25), gap(0.25), k("MouseButton1", 2), k("MouseButton2", 2), k("MouseButton3", 2) },
 }
 Keys.width = 15 * (UNIT + GAP) - GAP
 Keys.height = #ROWS * (HEIGHT + GAP) - GAP
-local LONG = { MouseButton2 = "Right click", MouseButton3 = "Middle click", Backspace = "Backspace", Return = "Enter", CapsLock = "Caps", Space = "Space",
+local LONG = { MouseButton1 = "Left click", MouseButton2 = "Right click", MouseButton3 = "Middle click", Backspace = "Backspace", Return = "Enter", CapsLock = "Caps", Space = "Space",
   LeftShift = "Shift", RightShift = "Shift", LeftControl = "Ctrl", RightControl = "Ctrl", LeftAlt = "Alt", RightAlt = "Alt", Tab = "Tab", Escape = "Esc",
   Insert = "Ins", Delete = "Del", PageUp = "PgUp", PageDown = "PgDn" }
 -- on the cap the two Shifts and the two Ctrls are told apart by where they sit; in a sentence they need saying
