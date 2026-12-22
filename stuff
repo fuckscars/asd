@@ -10033,6 +10033,8 @@ function World.define()
   Config.define("world.fogColor", util.hex("1E1B2E"))
   Config.define("world.fogEnd", 600)
   Config.define("world.plain", false)
+  Config.define("world.noRender", false)
+  Config.define("world.noRenderColor", Color3.new(0, 0, 0))
 end
 
 World.AFK_QUIET = 600       -- s with no input and no answer before one is given unasked: half of what the engine allows
@@ -10076,6 +10078,40 @@ function World.start()
   end
   B.try("world.extras", applyExtras)
   Config.on("world.plain", function(on) B.try("world.plain", setPlain, on) end)
+  -- Disable rendering: the 3D world is not drawn at all (the physics, the game and every feature carry on), and
+  -- the screen is one colour. The menu sits above that colour, so it can be turned off again.
+  local blank
+  local function noRender(on)
+    pcall(function() S.RunService:Set3dRenderingEnabled(not on) end)
+    if on then
+      if not blank then
+        local gui = B.screen(8000)
+        blank = Instance.new("Frame")
+        blank.Name = "Blank"
+        blank.BorderSizePixel = 0
+        blank.Size = UDim2.fromScale(1, 1)
+        blank.Active = false
+        blank.Parent = gui
+      end
+      blank.BackgroundColor3 = Config.get("world.noRenderColor") or Color3.new(0, 0, 0)
+      blank.Visible = true
+    elseif blank then
+      blank.Visible = false
+    end
+  end
+  -- (in Da Hood it only takes effect while the ragebot is on)
+  local function wanted()
+    if Config.get("world.noRender") ~= true then return false end
+    local spec = B.Registry and B.Registry.active
+    if spec and spec.id == "dahood" then return Config.get("dahood.on") == true end
+    return true
+  end
+  local function apply() B.try("world.noRender", noRender, wanted()) end
+  Config.on("world.noRender", apply)
+  Config.on("dahood.on", apply)
+  Config.on("world.noRenderColor", function() if wanted() then apply() end end)
+  B.onUnload:connect(function() pcall(function() S.RunService:Set3dRenderingEnabled(true) end) end)
+  if wanted() then noRender(true) end
   if O.plain then setPlain(true) end
 
   local baseFov
@@ -14525,6 +14561,8 @@ B.pages[#B.pages + 1] = function()
     local session = page:section({ title = "Session", icon = "shield", column = 1 })
     session:toggle({ id = "world.antiAfk", label = "Anti-AFK", desc = "Stops the 20-minute idle kick.", bindable = false })
     session:toggle({ id = "world.autoExec", label = "Follow me through teleports", desc = "Runs Ecstasy again when the game sends you to another place.", bindable = false })
+    session:toggle({ id = "world.noRender", label = "Disable rendering", desc = "The screen goes one colour and the 3D world is not drawn: a lot more frames. The game keeps running." })
+    session:color({ id = "world.noRenderColor", label = "Screen colour", tip = "The colour the screen shows while rendering is off." })
     if type(setfpscap) == "function" then
       session:dropdown({ id = "world.fpsCap", label = "FPS limit", tip = "Caps your frames a second.", options = { { 0, "Unlimited" }, { 30, "30" }, { 60, "60" }, { 75, "75" }, { 90, "90" }, { 120, "120" }, { 144, "144" },
         { 165, "165" }, { 240, "240" }, { 360, "360" }, { 480, "480" } } })
@@ -38486,6 +38524,9 @@ end
 
 local function displayPage(hub)
   hub:page({ id = "display", title = "HUD", icon = "gauge", build = function(page)
+    local perf = page:section({ title = "Performance", icon = "zap" })
+    perf:toggle({ id = "world.noRender", label = "Disable rendering", desc = "Only while the ragebot is on: the screen goes one colour and the 3D world is not drawn, for a lot more frames. The game and the hub keep running." })
+    perf:color({ id = "world.noRenderColor", label = "Screen colour", tip = "The colour the screen shows while rendering is off." })
     local view = page:section({ title = "Camera", icon = "camera" })
     view:segmented({ id = "dahood.view", label = "View", desc = "Auto: the target while it is shot at, you the rest of the time.",
       options = { { "auto", "Auto" }, { "target", "Target" }, { "home", "Yourself" } }, default = "auto", width = 210 })
