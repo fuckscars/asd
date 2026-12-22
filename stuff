@@ -2448,6 +2448,50 @@ function Config.import(text)
   return true, count
 end
 
+-- ---------------------------------------------------------------- local configs
+-- Named setups kept on this computer, next to the share code: Ecstasy/saved/<name>.json. Each holds the very same
+-- thing a share code does (every setting, the look, every key), so loading one is pasting its code.
+function Config.localName(text)
+  local name = string.gsub(tostring(text or ""), "[^%w_%- ]", "")
+  name = string.gsub(name, "^%s+", "")
+  name = string.gsub(name, "%s+$", "")
+  return string.sub(name, 1, 32)
+end
+local function localPath(name) return fs.path("saved/" .. name .. ".json") end
+function Config.localList()
+  local out = {}
+  for _, file in ipairs(fs.list(fs.path("saved"))) do
+    local name = string.match(file, "([^/]+)%.json$")
+    if name then out[#out + 1] = name end
+  end
+  return out
+end
+function Config.localExists(name) return fs.exists(localPath(Config.localName(name))) end
+-- writes the settings as they are now under that name (a name that exists is overwritten: the menu asks first)
+function Config.localSave(name)
+  name = Config.localName(name)
+  if name == "" then return false, "Type a name first." end
+  if not fs.ok then return false, "This executor cannot write files." end
+  local code = Config.export()
+  if not code then return false, "The settings could not be read." end
+  fs.writeJson(localPath(name), { ecstasy = 2, name = name, code = code, saved = os.time() })
+  if not fs.exists(localPath(name)) then return false, "The file could not be written." end
+  return true, name
+end
+function Config.localLoad(name)
+  name = Config.localName(name)
+  local data = fs.readJson(localPath(name))
+  if type(data) ~= "table" or type(data.code) ~= "string" then return false, "That config could not be read." end
+  local ok, count = Config.import(data.code)
+  if not ok then return false, "That config could not be read." end
+  return true, count
+end
+function Config.localDelete(name)
+  name = Config.localName(name)
+  if name == "" then return false end
+  return fs.remove(localPath(name))
+end
+
 -- ---------------------------------------------------------------- keybinds
 local byKey = {}
 local function keyName(input)
@@ -3910,8 +3954,6 @@ function Window.build()
       UI.menu(more, {
         { label = "Settings", icon = "settings", run = function() Window.go("settings") end },
         { label = "Search", icon = "search", hint = "Ctrl K", run = function() Window.palette() end },
-        { label = "Unnamed menu", icon = "app-window", run = function() Config.set("app.gui", "unnamed") end },
-        { label = "Novoline menu", icon = "layout-grid", run = function() Config.set("app.gui", "novoline") end },
         { label = "Vaderpaste menu", icon = "layout-dashboard", run = function() Config.set("app.gui", "vaderpaste") end },
         { label = "Atlanta menu", icon = "layout-panel-top", run = function() Config.set("app.gui", "atlanta") end },
         "divider",
@@ -7200,6 +7242,73 @@ local function healthOf(model)
   return health, (max and max > 0) and max or math.max(health, 100)
 end
 
+-- Where a game that keeps its own health puts it: on the model, on the Humanoid, on the Player, or in a folder of theirs (leaderstats,
+-- Data, Stats...). The place that answered is kept; a search for it is made again every few seconds until one does.
+local HEALTH_FOLDERS = { "leaderstats", "Data", "DataFolder", "Stats", "Information", "Values", "Info" }
+local function healthHosts(entry)
+  local hosts = {}
+  local character, player, humanoid = entry.character, entry.player, entry.humanoid
+  if character then hosts[#hosts + 1] = character end
+  if humanoid then hosts[#hosts + 1] = humanoid end
+  if player then hosts[#hosts + 1] = player end
+  for _, base in ipairs({ character, player }) do
+    if base then
+      for _, name in ipairs(HEALTH_FOLDERS) do
+        local folder = base:FindFirstChild(name)
+        if folder then hosts[#hosts + 1] = folder end
+      end
+    end
+  end
+  return hosts
+end
+local function customHealthOf(entry)
+  if entry.hpFor ~= entry.character then entry.hpFor, entry.hpHost, entry.hpTry, entry.hpPeak = entry.character, nil, nil, nil end
+  local function read(host)
+    local health = numberOn(host, HEALTH_NAMES)
+    if not health then return nil end
+    local max = numberOn(host, MAX_NAMES)
+    if not (max and max > 0) then
+      -- (no maximum given: the most it has been seen at, which is the full bar a spawn starts on)
+      entry.hpPeak = math.max(entry.hpPeak or 0, health)
+      max = math.max(entry.hpPeak, 1)
+    end
+    return health, max
+  end
+  local host = entry.hpHost
+  if host and host.Parent then
+    local health, max = read(host)
+    if health then return health, max end
+  end
+  local now = os.clock()
+  if entry.hpTry and now - entry.hpTry < 3 then return nil end
+  entry.hpTry = now
+  for _, candidate in ipairs(healthHosts(entry)) do
+    local health, max = read(candidate)
+    if health then entry.hpHost = candidate; return health, max end
+  end
+  entry.hpHost = nil
+  return nil
+end
+-- the number a bar shows, kept current: read again several times a second (a custom value fires no event of ours), and a Humanoid whose
+-- maximum is infinite or zero no longer gives an empty bar
+local function refreshHealth(entry)
+  local character = entry.character
+  if not (character and character.Parent) then return end
+  local humanoid = entry.humanoid
+  local custom, customMax = customHealthOf(entry)
+  if humanoid then
+    local health, max = humanoid.Health, humanoid.MaxHealth
+    if max ~= max or max <= 0 or max == math.huge then max = math.max(health, 100) end
+    if custom and health >= max and custom < customMax then
+      entry.health, entry.maxHealth, entry.alive = custom, customMax, custom > 0
+    else
+      entry.health, entry.maxHealth, entry.alive = health, max, health > 0
+    end
+  elseif custom then
+    entry.health, entry.maxHealth, entry.alive = custom, customMax, custom > 0
+  end
+end
+
 local function scan(entry)
   local character = entry.character
   if not character then return end
@@ -7220,7 +7329,7 @@ local function scan(entry)
   entry.bones = r6 and Roster.BONES_R6 or Roster.BONES_R15
   -- a rig that is neither R6 nor R15 (a custom body): the parts it has are kept, so a head or a torso is still found
   if not entry.root or next(joints) == nil then entry.custom = true else entry.custom = nil end
-  local customHealth, customMax = healthOf(character)
+  local customHealth, customMax = customHealthOf(entry)
   if humanoid then
     entry.health, entry.maxHealth = humanoid.Health, math.max(humanoid.MaxHealth, 1)
     entry.alive = humanoid.Health > 0
@@ -7292,6 +7401,9 @@ end
 -- Everyone in play: the players, and the NPCs when they are switched on. Rebuilt only when someone comes or goes.
 Roster.npcList, Roster.npcByModel = {}, {}
 local viewList, viewDirty = {}, true
+B.Motion.every(function()
+  for _, entry in ipairs(Roster.view()) do pcall(refreshHealth, entry) end
+end, 5, "roster.health")
 function Roster.view()
   if #Roster.npcList == 0 then return Roster.list end
   if viewDirty then
@@ -9897,6 +10009,8 @@ function World.define()
   Config.define("world.fovValue", 90)
   Config.define("world.zoom", false)
   Config.define("world.zoomValue", 400)
+  Config.define("world.third", false)
+  Config.define("world.thirdValue", 12)
   Config.define("world.crosshair", false)
   Config.define("world.crossLength", 7)
   Config.define("world.crossGap", 4)
@@ -9926,7 +10040,7 @@ function World.start()
   World.started = true
   World.define()
   O = Config.mirror({ fullbright = "world.fullbright", noFog = "world.noFog", time = "world.time", timeValue = "world.timeValue", fov = "world.fov",
-    fovValue = "world.fovValue", zoom = "world.zoom", zoomValue = "world.zoomValue", crosshair = "world.crosshair", crossLength = "world.crossLength",
+    fovValue = "world.fovValue", zoom = "world.zoom", zoomValue = "world.zoomValue", third = "world.third", thirdValue = "world.thirdValue", crosshair = "world.crosshair", crossLength = "world.crossLength",
     crossGap = "world.crossGap", crossThickness = "world.crossThickness", crossColor = "world.crossColor", crossDot = "world.crossDot",
     crossOutline = "world.crossOutline", crossOpacity = "world.crossOpacity", crossRotation = "world.crossRotation", crossT = "world.crossT",
     brightValue = "world.brightValue", antiAfk = "world.antiAfk", fpsCap = "world.fpsCap",
@@ -9987,6 +10101,86 @@ function World.start()
   Config.on("world.zoom", zoom)
   Config.on("world.zoomValue", zoom)
   zoom()
+
+  -- Third person, for games that lock you in first person: the camera mode and the zoom limits are put back to the normal ones, and your
+  -- own body is drawn again (a first person game hides it). A game that keeps its own camera (a script that moves it every frame) wins.
+  local third = { saved = nil, char = nil, parts = {}, partsAt = 0 }
+  local function thirdStep()
+    local LP = B.LP
+    local want = O.thirdValue
+    if LP.CameraMode ~= Enum.CameraMode.Classic then LP.CameraMode = Enum.CameraMode.Classic end
+    if LP.CameraMaxZoomDistance < want then LP.CameraMaxZoomDistance = want end
+    if LP.CameraMinZoomDistance ~= want then LP.CameraMinZoomDistance = want end
+    local character = LP.Character
+    if not character then return end
+    local now = os.clock()
+    if third.char ~= character or now - third.partsAt > 1 then
+      table.clear(third.parts)
+      for _, object in ipairs(character:GetDescendants()) do
+        if object:IsA("BasePart") and object.Name ~= "HumanoidRootPart" then third.parts[#third.parts + 1] = object end
+      end
+      third.char, third.partsAt = character, now
+    end
+    for _, part in ipairs(third.parts) do
+      if part.LocalTransparencyModifier ~= 0 then part.LocalTransparencyModifier = 0 end
+    end
+    -- A game with a camera script of its own (most first person games) puts the camera at the head whatever the zoom limits say. So the
+    -- camera is also moved back by hand, after the game has placed it: by what is missing of the distance, and stopped short by a wall.
+    local cam = workspace.CurrentCamera
+    local head = character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart")
+    third.base = nil
+    if cam and head then
+      local base = cam.CFrame
+      local extra = want - (base.Position - head.Position).Magnitude
+      if extra > 0.5 then
+        if third.paramsFor ~= character then
+          third.paramsFor = character
+          third.params = RaycastParams.new()
+          third.params.FilterType = Enum.RaycastFilterType.Exclude
+          third.params.FilterDescendantsInstances = { character }
+          third.params.IgnoreWater = true
+        end
+        local back = -base.LookVector
+        local hit = workspace:Raycast(base.Position, back * extra, third.params)
+        local dist = hit and math.max(0, (hit.Position - base.Position).Magnitude - 0.4) or extra
+        third.base = base
+        cam.CFrame = base + back * dist
+        third.applied = cam.CFrame
+      end
+    end
+  end
+  -- (before the game's camera script runs, the camera is put back where that script left it: a script that builds the next frame from the
+  -- last one would otherwise carry the offset forward and drift)
+  local function thirdBack()
+    local cam = workspace.CurrentCamera
+    if third.base and cam and third.applied and cam.CFrame == third.applied then cam.CFrame = third.base end
+    third.base = nil
+  end
+  local function setThird(on)
+    -- (only where the whole of Universal runs: a game with a script of its own, Da Hood, keeps its own camera, and a saved "on" from another game stays off)
+    if on and B.Registry and not B.Registry.universal() then return end
+    local LP = B.LP
+    if on and not third.saved then
+      third.saved = { mode = LP.CameraMode, min = LP.CameraMinZoomDistance, max = LP.CameraMaxZoomDistance }
+      S.RunService:BindToRenderStep("EcstasyThirdBack", Enum.RenderPriority.Camera.Value - 1, function() pcall(thirdBack) end)
+      S.RunService:BindToRenderStep("EcstasyThird", Enum.RenderPriority.Camera.Value + 4, function()
+        local ok, err = pcall(thirdStep)
+        if not ok then B.fault("world.third", err); Config.set("world.third", false) end
+      end)
+    elseif not on and third.saved then
+      pcall(function() S.RunService:UnbindFromRenderStep("EcstasyThird") end)
+      pcall(function() S.RunService:UnbindFromRenderStep("EcstasyThirdBack") end)
+      pcall(thirdBack)
+      local saved = third.saved
+      third.saved = nil
+      pcall(function()
+        LP.CameraMinZoomDistance = saved.min
+        if not O.zoom then LP.CameraMaxZoomDistance = saved.max end
+        LP.CameraMode = saved.mode
+      end)
+    end
+  end
+  Config.on("world.third", setThird, true)
 
   Config.on("world.crosshair", refreshCrosshair)
   for _, id in ipairs(World.CROSS) do
@@ -10052,6 +10246,7 @@ function World.start()
     if O.plain then O.plain = false; pcall(setPlain, false) end
     if baseFov and workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView = baseFov end
     if baseZoom then B.LP.CameraMaxZoomDistance = baseZoom end
+    pcall(setThird, false)
   end)
 end
 end
@@ -13249,6 +13444,12 @@ B.pages[#B.pages + 1] = function()
     cam:toggle({ id = "world.fov", label = "Field of view", tip = "Changes how wide you can see.", children = function(sub)
       sub:slider({ id = "world.fovValue", label = "Degrees", desc = "Low is a scope, 120 is the widest the engine draws.", min = 5, max = 120, step = 1, suffix = "°" })
     end })
+    -- (not in a game that has a script of its own, Da Hood among them: this tab is shared with it, the toggle is not)
+    if not B.Registry or B.Registry.universal() then
+      cam:toggle({ id = "world.third", label = "Third person", tip = "For games locked in first person: the camera goes behind you and your body is drawn. A game with its own camera script can override it.", children = function(sub)
+        sub:slider({ id = "world.thirdValue", label = "Distance", tip = "How far behind you the camera sits.", min = 3, max = 60, step = 1, suffix = " st" })
+      end })
+    end
     cam:toggle({ id = "world.zoom", label = "Zoom out further", tip = "Lets your camera go further back.", children = function(sub)
       sub:slider({ id = "world.zoomValue", label = "Max distance", tip = "How far back it can go.", min = 20, max = 20000, step = 10, curve = 3, valueWidth = 84, format = function(v) return util.comma(v) .. " st" end })
     end })
@@ -13682,6 +13883,33 @@ B.pages[#B.pages + 1] = function()
   Move.start()
   B.Flight.start()
   B.Void.start()
+  -- Force reset: the character is killed, trying one way after another (a game can block any single one), until the body is gone.
+  function B.forceReset()
+    local lp = B.LP
+    local character = lp and lp.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not (character and humanoid) then
+      Window.toast({ title = "Nothing to reset", text = "You have no character right now.", icon = "refresh-cw", time = 2 })
+      return
+    end
+    local function gone() return lp.Character ~= character or not character.Parent or humanoid.Health <= 0 end
+    task.spawn(function()
+      local steps = {
+        function() humanoid.Health = 0 end,
+        function() humanoid:ChangeState(Enum.HumanoidStateType.Dead) end,
+        function() character:BreakJoints() end,
+        function() local head = character:FindFirstChild("Head"); if head then head:Destroy() end end,
+        function() local neck = character:FindFirstChild("Neck", true); if neck then neck:Destroy() end end,
+        function() character:Destroy() end,
+      }
+      for _, step in ipairs(steps) do
+        pcall(step)
+        task.wait(0.25)
+        if gone() then return end
+      end
+    end)
+  end
+
   Window.page({ id = "movement", title = "Movement", icon = "wind", group = GROUP, order = 230, build = function(page)
     local fly = page:section({ title = "Flight", icon = "plane", column = 1, weight = 8 })
     fly:custom({ height = 78, build = flightGauge })
@@ -13749,6 +13977,9 @@ B.pages[#B.pages + 1] = function()
     local tp = page:section({ title = "Teleport", icon = "map-pin", column = 2, weight = 3 })
     tp:toggle({ id = "move.clickTp", label = "Click teleport", desc = "Hold Ctrl and click where you want to stand." })
     tp:note({ icon = "info", text = "Games with server-side movement checks can rubber-band or kick. Start low and raise it." })
+
+    local reset = page:section({ title = "Reset", icon = "refresh-cw", column = 2, weight = 2 })
+    reset:button({ id = "move.forceReset", label = "Force reset", desc = "Kills your character so the game respawns you. Tries each way in turn until one works. Bind it to a key.", text = "Reset", style = "danger", run = function() B.forceReset() end })
   end })
 end
 
@@ -14178,6 +14409,92 @@ B.pages[#B.pages + 1] = function()
           if (sort == "distance" or sort == "health") and signature(ordered()) ~= shownOrder then soon() end
         end, 3, "atlanta.players.rows")
       end })
+    end, function(section)
+      -- Atlanta and Vaderpaste: no avatars (they have no images), a list of text rows. A row is one button
+      -- that reads "name  (@user)  |  distance  |  health  |  team"; pressing it opens what can be done with them.
+      local query, pending, rebuild = "", false, nil
+      local head = section:note({ text = "" })
+      local function soon()
+        if pending then return end
+        pending = true
+        task.delay(0.15, function() pending = false; if head.frame.Parent and rebuild then rebuild() end end)
+      end
+      section:field("Filter by name...", function(typed) query = string.lower(typed or ""); soon() end)
+      section:dropdown({ id = "players.sort", label = "Sort by", options = { { "name", "Name" }, { "distance", "Nearest" }, { "team", "Team" }, { "health", "Health" } } })
+      local rows, shownOrder = {}, ""
+      local function ordered()
+        local entries = table.clone(Roster.list)
+        local mine = B.root()
+        for _, entry in ipairs(entries) do
+          entry.away = (mine and entry.root) and (entry.root.Position - mine.Position).Magnitude or nil
+        end
+        table.sort(entries, SORTS[Config.get("players.sort")] or SORTS.name)
+        return entries
+      end
+      local function signature(entries)
+        local ids = {}
+        for index, entry in ipairs(entries) do ids[index] = entry.userId end
+        return table.concat(ids, ",")
+      end
+      local function describe(entry, mine)
+        local team = entry.player.Team
+        local where = (mine and entry.root) and (util.studs((entry.root.Position - mine.Position).Magnitude) .. " st") or "-"
+        local state = entry.alive and (math.floor(entry.health or 0) .. " hp") or "down"
+        local marks = (Roster.isFriend(entry) and "  |  friend" or "") .. (Roster.isTarget(entry) and "  |  target" or "")
+          .. (Roster.isHidden(entry) and "  |  hidden" or "") .. (spectating == entry and "  |  watching" or "")
+        return entry.display .. "  (@" .. entry.name .. ")  |  " .. where .. "  |  " .. state .. (team and ("  |  " .. team.Name) or "") .. marks
+      end
+      local function actions(entry, anchor)
+        local target, hidden, friend = Roster.isTarget(entry), Roster.isHidden(entry), Roster.isFriend(entry)
+        local function copy(value, what)
+          Window.toast(B.clipboard(value) and { title = "Copied " .. what, icon = "clipboard", tone = "ok" } or { title = "No clipboard access", icon = "triangle-alert", tone = "warn" })
+        end
+        Window.kit(anchor).menu(anchor, {
+          { label = spectating == entry and "Stop watching" or "Watch", run = function() spectate(entry) end },
+          { label = "Teleport to", run = function()
+            if entry.root then Move.start(); Move.teleport(landing(entry))
+            else Window.toast({ title = entry.display .. " has no character right now", icon = "triangle-alert", tone = "warn" }) end
+          end },
+          { label = friend and "Remove the friend mark" or "Mark as a friend", checked = friend, run = function() Roster.setFriend(entry, not friend) end },
+          { label = target and "Remove the target mark" or "Mark as a target", checked = target, run = function() Roster.setTarget(entry, not target) end },
+          { label = hidden and "Show in ESP and aim again" or "Hide from ESP and aim", checked = hidden, run = function() Roster.setHidden(entry, not hidden) end },
+          { label = "Copy username", run = function() copy(entry.name, "@" .. entry.name) end },
+          { label = "Copy user ID", run = function() copy(tostring(entry.userId), tostring(entry.userId)) end },
+        })
+      end
+      rebuild = function()
+        for _, row in ipairs(rows) do
+          if row.api.row.frame.Parent then row.api.row.frame:Destroy() end
+        end
+        table.clear(rows)
+        local mine = B.root()
+        local shown = 0
+        local entries = ordered()
+        shownOrder = signature(entries)
+        for _, entry in ipairs(entries) do
+          if query == "" or string.find(string.lower(entry.display), query, 1, true) or string.find(string.lower(entry.name), query, 1, true) then
+            shown += 1
+            local api
+            api = section:button({ label = describe(entry, mine), tip = "Press for what you can do with them.", bindable = false, run = function() actions(entry, api.button) end })
+            local label = api.row.label
+            label.TextXAlignment = Enum.TextXAlignment.Left
+            label.Position, label.Size = UDim2.fromOffset(6, 0), UDim2.new(1, -12, 1, 0)
+            label.TextTruncate = Enum.TextTruncate.AtEnd
+            rows[#rows + 1] = { api = api, entry = entry }
+          end
+        end
+        head.set((#Roster.list == 0 and "No one else is here") or (shown .. (shown == 1 and " player" or " players")))
+      end
+      rebuild()
+      Config.on("players.sort", soon)
+      Roster.changed:connect(function() soon() end)
+      Motion.every(function()
+        if not head.frame.Parent or not onPage("players") then return end
+        local mine = B.root()
+        for _, row in ipairs(rows) do row.api.setText(describe(row.entry, mine)) end
+        local sort = Config.get("players.sort")
+        if (sort == "distance" or sort == "health") and not pending and signature(ordered()) ~= shownOrder then soon() end
+      end, 1.5, "players.rows.text")
     end)
 
     local tp = page:section({ title = "Teleporting to someone", icon = "navigation", column = 1 })
@@ -14335,16 +14652,33 @@ end
 -- Wallbang: a ray that was turned toward the target is let touch ONLY the target's body, so the wall between does not stop it. (Kept per
 -- target: the params are made once, not for every one of the thousands of rays a game casts.) It counts in the report as "wallbang".
 local MAGIC_BEHIND = 2.5      -- studs behind the aim point that a magic bullet's ray starts
-local wallFor, wallParams
+local wallFor, wallParams, wallAt = nil, nil, 0
+-- (only the body: a hat, a held gun or the invisible root box in the way was what the ray hit, and a server that scores a hit by the part
+-- it names pays nothing for those. The root box is left out too, unless it is the part aimed at.)
+local function bodyParts(character)
+  local list = {}
+  for _, child in ipairs(character:GetChildren()) do
+    if child:IsA("BasePart") and (child.Name ~= "HumanoidRootPart" or aimPart == child) then list[#list + 1] = child end
+  end
+  if #list == 0 then list[1] = character end
+  return list
+end
+-- where the target really is: the aim point carries the lead you set (for a bullet that travels), but a magic ray lands at once, so a point
+-- ahead of the body is empty air to it
+local function truePoint()
+  if aimPart and aimPart.Parent then return aimPart.Position end
+  return aimPos
+end
 local function wallbangParams()
   local entry = Silent.target
   local character = entry and entry.character
   if not (character and character.Parent) then return nil end
-  if wallFor ~= character then
-    wallFor = character
+  local now = os.clock()
+  if wallFor ~= character or now - wallAt > 1.5 then
+    wallFor, wallAt = character, now
     wallParams = RaycastParams.new()
     wallParams.FilterType = Enum.RaycastFilterType.Include
-    wallParams.FilterDescendantsInstances = { character }
+    wallParams.FilterDescendantsInstances = bodyParts(character)
     wallParams.IgnoreWater = true
   end
   stats.seen.wallbang = (stats.seen.wallbang or 0) + 1
@@ -14373,8 +14707,9 @@ local function installNamecall()
                   if O.magic and aimPos then
                     -- magic bullet: the ray starts 2.5 studs behind the aim point and is short, so a shot from far is a shot from near
                     -- (the game's range holds), and what stands behind the target's cover is inside it, which a ray does not hit
-                    local unit = fixed.Unit
-                    origin, fixed = aimPos - unit * MAGIC_BEHIND, unit * (MAGIC_BEHIND + 3.5)
+                    local at = truePoint()
+                    local unit = (at - origin).Unit
+                    origin, fixed = at - unit * MAGIC_BEHIND, unit * (MAGIC_BEHIND + 3.5)
                   end
                 end
                 return oldNamecall(self, origin, fixed, params)
@@ -14391,7 +14726,7 @@ local function installNamecall()
                 if only then
                   -- (called as a plain function, not a method call: it does not come back through this hook)
                   local from, along = ray.Origin, fixed
-                  if O.magic and aimPos then local unit = fixed.Unit; from, along = aimPos - unit * MAGIC_BEHIND, unit * (MAGIC_BEHIND + 3.5) end
+                  if O.magic and aimPos then local at = truePoint(); local unit = (at - ray.Origin).Unit; from, along = at - unit * MAGIC_BEHIND, unit * (MAGIC_BEHIND + 3.5) end
                   local ok, hit, position, normal, material = pcall(workspace.FindPartOnRayWithWhitelist, workspace, Ray.new(from, along), { Silent.target.character }, true)
                   if ok then return hit, position, normal, material end
                 end
@@ -20364,56 +20699,83 @@ end
 B.pages[#B.pages + 1] = function()
   Window.page({ id = "settings", title = "Settings", icon = "settings", group = "Hub", order = 900, eyebrow = "Make it yours", build = function(page)
     local look = page:section({ title = "Appearance", icon = "palette", desc = "Changes apply live." })
-    look:dropdown({ id = "app.gui", label = "Menu style", desc = "Ecstasy, the old dark menu, Novoline's dock, vaderpaste or Atlanta.",
-      options = { { "ecstasy", "Ecstasy" }, { "unnamed", "Unnamed" }, { "novoline", "Novoline" }, { "vaderpaste", "Vaderpaste" }, { "atlanta", "Atlanta" } } })
+    look:dropdown({ id = "app.gui", label = "Menu style", desc = "Ecstasy, Vaderpaste or Atlanta. Below, only the settings of the one in use.",
+      options = { { "ecstasy", "Ecstasy" }, { "vaderpaste", "Vaderpaste" }, { "atlanta", "Atlanta" } } })
+    -- each menu's own settings (colour, font, ...) show only while that menu is the one in use
+    local scoped = {}
+    local function only(menu)
+      return setmetatable({}, { __index = function(_, method)
+        return function(_, spec)
+          local made = look[method](look, spec)
+          if made ~= nil then scoped[#scoped + 1] = { menu = menu, made = made } end
+          return made
+        end
+      end })
+    end
+    local onlyEcstasy, onlyUnnamed, onlyNovoline, onlyVader, onlyAtlanta = only("ecstasy"), only("unnamed"), only("novoline"), only("vaderpaste"), only("atlanta")
     look:toggle({ id = "app.gameVisuals", label = "Own visuals per game", desc = "A game with its own tabs (Da Hood) keeps its ESP and Visuals settings apart from Universal's. Takes effect the next time the hub starts.", bindable = false })
     look:toggle({ id = "app.askLook", label = "Ask which menu at launch", desc = "Every time the hub runs, pick the menu first. Off: opens the last one used.", bindable = false })
     do
       local families = {}
       for _, spec in ipairs(UI.FAMILIES) do families[#families + 1] = { spec[1], spec[2] } end
-      look:dropdown({ id = "app.font", label = "Font", desc = "Every word in the Ecstasy look.", options = families })
+      onlyEcstasy:dropdown({ id = "app.font", label = "Font", desc = "Every word in the Ecstasy look.", options = families })
     end
-    look:color({ id = "app.unnamed.accent", label = "Unnamed colour", desc = "The line on the Unnamed menu's boxes." })
+    onlyUnnamed:color({ id = "app.unnamed.accent", label = "Unnamed colour", desc = "The line on the Unnamed menu's boxes." })
     if B.Unnamed and B.Unnamed.FONTS then
       local faces = {}
       for _, spec in ipairs(B.Unnamed.FONTS) do faces[#faces + 1] = { spec[1], spec[2] } end
-      look:dropdown({ id = "app.unnamed.font", label = "Unnamed font", desc = "Its letters, and its key list's. Monocraft is the Minecraft one.", options = faces })
-      look:slider({ id = "app.unnamed.textSize", label = "Unnamed text size", tip = "Text size in the Unnamed look.", min = 80, max = 130, step = 5, suffix = "%" })
-      look:toggle({ id = "app.unnamed.watermark", label = "Unnamed watermark", desc = "Name, game, fps, ping and time, top left.", bindable = false })
+      onlyUnnamed:dropdown({ id = "app.unnamed.font", label = "Unnamed font", desc = "Its letters, and its key list's. Monocraft is the Minecraft one.", options = faces })
+      onlyUnnamed:slider({ id = "app.unnamed.textSize", label = "Unnamed text size", tip = "Text size in the Unnamed look.", min = 80, max = 130, step = 5, suffix = "%" })
+      onlyUnnamed:toggle({ id = "app.unnamed.watermark", label = "Unnamed watermark", desc = "Name, game, fps, ping and time, top left.", bindable = false })
     end
     if B.Novoline then
-      look:color({ id = "app.novoline.accent", label = "Novoline colour", desc = "Its one colour: icons, checks, the island's dot." })
+      onlyNovoline:color({ id = "app.novoline.accent", label = "Novoline colour", desc = "Its one colour: icons, checks, the island's dot." })
       local faces = {}
       for _, spec in ipairs(B.Novoline.FONTS) do faces[#faces + 1] = { spec[1], spec[2] } end
-      look:dropdown({ id = "app.novoline.font", label = "Novoline font", desc = "Gotham is Novoline's own.", options = faces })
-      look:slider({ id = "app.novoline.size", label = "Novoline size", tip = "How big the Novoline look is.", min = 70, max = 140, step = 5, suffix = "%" })
-      look:slider({ id = "app.novoline.shade", label = "Novoline shade", desc = "How dark the game goes behind it.", min = 0, max = 100, step = 5, suffix = "%" })
-      look:toggle({ id = "app.novoline.dock", label = "Keep the dock", desc = "The pill stays at the bottom while it is shut.", bindable = false })
-      look:toggle({ id = "app.novoline.island", label = "Novoline island", desc = "The song and every message, top middle.", bindable = false })
+      onlyNovoline:dropdown({ id = "app.novoline.font", label = "Novoline font", desc = "Gotham is Novoline's own.", options = faces })
+      onlyNovoline:slider({ id = "app.novoline.size", label = "Novoline size", tip = "How big the Novoline look is.", min = 70, max = 140, step = 5, suffix = "%" })
+      onlyNovoline:slider({ id = "app.novoline.shade", label = "Novoline shade", desc = "How dark the game goes behind it.", min = 0, max = 100, step = 5, suffix = "%" })
+      onlyNovoline:toggle({ id = "app.novoline.dock", label = "Keep the dock", desc = "The pill stays at the bottom while it is shut.", bindable = false })
+      onlyNovoline:toggle({ id = "app.novoline.island", label = "Novoline island", desc = "The song and every message, top middle.", bindable = false })
     end
     if B.Vaderpaste then
-      look:color({ id = "app.vader.accent", label = "Vaderpaste colour", desc = "The accent line, its glow, ticks and bars." })
+      onlyVader:color({ id = "app.vader.accent", label = "Vaderpaste colour", desc = "The accent line, its glow, ticks and bars." })
       local faces = {}
       for _, spec in ipairs(B.Vaderpaste.FONTS) do faces[#faces + 1] = { spec[1], spec[2] } end
-      look:dropdown({ id = "app.vader.font", label = "Vaderpaste font", desc = "Its letters, and its key list's.", options = faces })
-      look:slider({ id = "app.vader.textSize", label = "Vaderpaste text size", tip = "Text size in the vaderpaste look.", min = 80, max = 130, step = 5, suffix = "%" })
-      look:toggle({ id = "app.vader.watermark", label = "Vaderpaste watermark", desc = "Name, game, fps, ping and time, top left.", bindable = false })
+      onlyVader:dropdown({ id = "app.vader.font", label = "Vaderpaste font", desc = "Its letters, and its key list's.", options = faces })
+      onlyVader:slider({ id = "app.vader.textSize", label = "Vaderpaste text size", tip = "Text size in the vaderpaste look.", min = 80, max = 130, step = 5, suffix = "%" })
+      onlyVader:toggle({ id = "app.vader.watermark", label = "Vaderpaste watermark", desc = "Name, game, fps, ping and time, top left.", bindable = false })
     end
     if B.Atlanta then
-      look:color({ id = "app.atlanta.accent", label = "Atlanta colour", desc = "The accent line, its glow, ticks and bars." })
+      onlyAtlanta:color({ id = "app.atlanta.accent", label = "Atlanta colour", desc = "The accent line, its glow, ticks and bars." })
       local faces = {}
       for _, spec in ipairs(B.Atlanta.FONTS) do faces[#faces + 1] = { spec[1], spec[2] } end
-      look:dropdown({ id = "app.atlanta.font", label = "Atlanta font", desc = "Its letters, and its key list's.", options = faces })
-      look:slider({ id = "app.atlanta.textSize", label = "Atlanta text size", tip = "Text size in the Atlanta look.", min = 80, max = 130, step = 5, suffix = "%" })
-      look:toggle({ id = "app.atlanta.watermark", label = "Atlanta watermark", desc = "Name, game, fps, ping and time, top left.", bindable = false })
+      onlyAtlanta:dropdown({ id = "app.atlanta.font", label = "Atlanta font", desc = "Its letters, and its key list's.", options = faces })
+      onlyAtlanta:slider({ id = "app.atlanta.textSize", label = "Atlanta text size", tip = "Text size in the Atlanta look.", min = 80, max = 130, step = 5, suffix = "%" })
+      onlyAtlanta:toggle({ id = "app.atlanta.watermark", label = "Atlanta watermark", desc = "Name, game, fps, ping and time, top left.", bindable = false })
     end
+    local function frameOf(made)
+      if typeof(made) == "Instance" then return made end
+      local r = made.row
+      if typeof(r) == "Instance" then return r end
+      return type(r) == "table" and r.frame or nil
+    end
+    local function applyScope()
+      local current = Config.get("app.gui")
+      for _, item in ipairs(scoped) do
+        local frame = frameOf(item.made)
+        if frame and frame.Parent then frame.Visible = item.menu == current end
+      end
+    end
+    Config.on("app.gui", applyScope)
+    task.defer(applyScope)
     look:segmented({ id = "app.scheme", label = "Scheme", tip = "Dark, light or midnight.", options = { { "dark", "Graphite" }, { "midnight", "Midnight" }, { "light", "Porcelain" } }, width = 232 })
-    look:custom({ height = 46, name = "Accent", build = accentPicker, ecstasyOnly = true })   -- (vaderpaste has its own colour above)
+    onlyEcstasy:custom({ height = 46, name = "Accent", build = accentPicker, ecstasyOnly = true })   -- (vaderpaste has its own colour above)
     look:slider({ id = "app.glass", label = "Glass", desc = "Clear on the left, tinted on the right.", min = 0, max = 100, step = 1, suffix = "%" })
     look:toggle({ id = "app.blur", label = "Real blur", desc = "Blurs the game behind the window. Needs graphics quality 8 or higher.", bindable = false })
-    look:slider({ id = "app.radius", label = "Corner roundness", tip = "How round the corners are.", min = 40, max = 130, step = 5, suffix = "%" })
+    onlyEcstasy:slider({ id = "app.radius", label = "Corner roundness", tip = "How round the corners are.", min = 40, max = 130, step = 5, suffix = "%" })
     look:slider({ id = "app.scale", label = "Interface size", desc = "It never grows past the screen.", min = 60, max = 160, step = 5, suffix = "%" })
-    look:segmented({ id = "app.scrollbar", label = "Scrollbar", desc = "Drag it, or click beside it to jump.", options = { { "always", "Always" }, { "auto", "Scrolling" }, { "off", "Off" } }, width = 232 })
+    onlyEcstasy:segmented({ id = "app.scrollbar", label = "Scrollbar", desc = "Drag it, or click beside it to jump.", options = { { "always", "Always" }, { "auto", "Scrolling" }, { "off", "Off" } }, width = 232 })
 
     local motion = page:section({ title = "Motion & sound", icon = "activity" })
     motion:segmented({ id = "app.motion", label = "Animations", tip = "Full or reduced motion.", options = { { "full", "Full" }, { "reduced", "Reduced" } }, width = 170 })
@@ -20490,6 +20852,96 @@ B.pages[#B.pages + 1] = function()
       Config.resetAll(false)
       Window.toast({ title = "Features reset", text = "Everything is back to its default.", icon = "rotate-ccw" })
     end })
+
+    -- the same setup kept by name on this computer: create, load, save over, delete
+    local keptSection = page:section({ title = "Saved configs", icon = "folder", desc = "Kept on this computer, next to the share code. Each holds everything: settings, colours, font, keys." })
+    local kept = { picked = nil, armed = nil, armedName = nil, armedAt = 0, buttons = {} }
+    local SAVE = { label = "Save over selected", text = "Save" }
+    local DELETE = { label = "Delete selected", text = "Delete" }
+    local function paintKept()
+      for kind, entry in pairs(kept.buttons) do
+        local base = typeof(entry.api.row) == "Instance" and entry.spec.text or entry.spec.label
+        entry.api.setText(kept.armed == kind and "Are you sure?" or base)
+      end
+    end
+    local function disarm()
+      if kept.armed then kept.armed = nil; paintKept() end
+    end
+    -- the first press only asks; the same button pressed again within 5 seconds does it
+    local function sure(kind, name)
+      local now = os.clock()
+      if kept.armed == kind and kept.armedName == name and now - kept.armedAt < 5 then
+        kept.armed = nil
+        paintKept()
+        return true
+      end
+      kept.armed, kept.armedName, kept.armedAt = kind, name, now
+      paintKept()
+      Window.toast({ title = "Are you sure?", text = (kind == "save" and "Overwrite " or "Delete ") .. name .. "? Press it again within 5 seconds.", icon = "triangle-alert", tone = "warn", time = 4 })
+      task.delay(5.1, function()
+        if kept.armed == kind and os.clock() - kept.armedAt >= 5 then kept.armed = nil; paintKept() end
+      end)
+      return false
+    end
+    local keptName = keptSection:input({ label = "Name", tip = "A name for a new config.", placeholder = "My config", width = 170 })
+    local keptDrop
+    keptDrop = keptSection:dropdown({ label = "Saved", tip = "Pick one, then Load it, Save over it or Delete it.", options = { { "", "No saved configs" } },
+      changed = function(value) kept.picked = (value ~= "" and value) or nil; disarm() end })
+    local function refreshKept(select)
+      local names = Config.localList()
+      local options = {}
+      for _, name in ipairs(names) do options[#options + 1] = { name, name } end
+      if #options == 0 then options[1] = { "", "No saved configs" } end
+      local want = (select and table.find(names, select) and select) or (kept.picked and table.find(names, kept.picked) and kept.picked) or names[1]
+      keptDrop.options(options)
+      keptDrop.set(want or "")
+    end
+    local function pickedName()
+      if kept.picked then return kept.picked end
+      Window.toast({ title = "Pick a config first", text = "Choose one in the Saved list.", icon = "triangle-alert", tone = "warn" })
+      return nil
+    end
+    keptSection:button({ label = "Create", desc = "Saves the setup as it is now under the name above.", text = "Create", bindable = false, run = function()
+      local name = Config.localName(keptName.box.Text)
+      if name == "" then
+        Window.toast({ title = "Type a name first", text = "Put it in the Name box, then press Create.", icon = "triangle-alert", tone = "warn" })
+      elseif Config.localExists(name) then
+        Window.toast({ title = name .. " already exists", text = "Pick it in the Saved list and use Save over selected.", icon = "triangle-alert", tone = "warn" })
+      else
+        local ok, why = Config.localSave(name)
+        if ok then
+          keptName.box.Text = ""
+          refreshKept(name)
+          Window.toast({ title = "Config created", text = name, icon = "circle-check", tone = "ok", time = 2 })
+        else
+          Window.toast({ title = "Not saved", text = why, icon = "triangle-alert", tone = "warn" })
+        end
+      end
+    end })
+    keptSection:button({ label = "Load selected", desc = "Applies it: its settings, colours and keys.", text = "Load", bindable = false, run = function()
+      local name = pickedName()
+      if not name then return end
+      local ok, info = Config.localLoad(name)
+      Window.toast(ok and { title = name .. " loaded", text = info .. " settings and keys applied.", icon = "circle-check", tone = "ok" }
+        or { title = "Not loaded", text = info, icon = "triangle-alert", tone = "warn" })
+    end })
+    kept.buttons.save = { spec = SAVE, api = keptSection:button({ label = SAVE.label, desc = "Overwrites the selected config with the setup as it is now. It asks first.", text = SAVE.text, bindable = false, run = function()
+      local name = pickedName()
+      if not name or not sure("save", name) then return end
+      local ok, why = Config.localSave(name)
+      Window.toast(ok and { title = name .. " saved", text = "Overwritten with your current setup.", icon = "circle-check", tone = "ok" }
+        or { title = "Not saved", text = why, icon = "triangle-alert", tone = "warn" })
+    end }) }
+    kept.buttons.delete = { spec = DELETE, api = keptSection:button({ label = DELETE.label, desc = "Removes it from this computer. It asks first.", text = DELETE.text, style = "danger", bindable = false, run = function()
+      local name = pickedName()
+      if not name or not sure("delete", name) then return end
+      local removed = Config.localDelete(name)
+      kept.picked = nil
+      refreshKept()
+      Window.toast(removed and { title = name .. " deleted", icon = "trash-2", tone = "ok", time = 2 }
+        or { title = "Not deleted", text = "This executor could not remove the file.", icon = "triangle-alert", tone = "warn" })
+    end }) }
+    refreshKept()
 
     local about = page:section({ title = "About", icon = "info" })
     local function stat(label, value)
@@ -20588,11 +21040,20 @@ local function featureOf(id)
   local kind = entry and entry.kind or (type(Config.get(id)) == "boolean" and "toggle" or "button")
   return entry and entry.label or nameFromId(id), kind, entry and entry.page and entry.page.title or nil
 end
+-- Features belonging only to Universal must not leak into a game's key list
+-- when that game deliberately omits the corresponding Universal feature.
+local function keyFeatureAllowed(id)
+  if B.Registry and not B.Registry.universal() then
+    -- Third person is a Universal camera feature, not a Da Hood feature.
+    if id == "world.third" or id == "world.thirdValue" then return false end
+  end
+  return not (Config.isolated and Config.isolated(id))
+end
 -- every feature bound to `key`, by name
 function Keys.on(key)
   local list = {}
   for id, bind in pairs(Config.binds) do
-    if bind.key == key and not (Config.isolated and Config.isolated(id)) then
+    if bind.key == key and keyFeatureAllowed(id) then
       local label, kind, page = featureOf(id)
       list[#list + 1] = { id = id, label = label, kind = kind, page = page, mode = bind.mode, on = Config.get(id) == true or (kind == "button" and Config.isActive(id)) }
     end
@@ -20610,7 +21071,7 @@ function Keys.all()
   end
   local out = {}
   for id, bind in pairs(Config.binds) do
-    if bind.key and not (Config.isolated and Config.isolated(id)) then
+    if bind.key and keyFeatureAllowed(id) then
       local label, kind, page = featureOf(id)
       out[#out + 1] = { id = id, key = bind.key, label = label, kind = kind, page = page, mode = bind.mode, on = Config.get(id) == true or (kind == "button" and Config.isActive(id)) }
     end
@@ -20666,7 +21127,7 @@ function Keys.pick(anchor, key)
   local list = {}
   for id, entry in pairs(Controls.bindables) do
     local bind = Config.bindOf(id)
-    if not (bind and bind.key == key) then
+    if keyFeatureAllowed(id) and not (bind and bind.key == key) then
       list[#list + 1] = { id = id, label = entry.label, page = entry.page and entry.page.title or "", key = bind and bind.key or nil }
     end
   end
@@ -21120,9 +21581,6 @@ B.pages[#B.pages + 1] = function()
   Window.page({ id = "keys", title = "Keys", icon = "keyboard", group = "Hub", order = 890, eyebrow = "What every key does", build = function(page)
     local map = page:section({ title = "Your keyboard", icon = "keyboard", full = true, desc = "Every key the hub listens to, and what it does." })
     map:custom({ height = Keys.height + 46, name = "Keyboard", build = board })
-
-    local bound = page:section({ title = "Bound features", icon = "link", column = 1, weight = 6 })
-    bound:custom({ name = "List", build = list })
 
     local own = page:section({ title = "The hub's own keys", icon = "command", column = 2, weight = 6 })
     own:keybind({ tip = "The key that opens and closes the hub.", id = "app.key.menu", label = "Open / close the hub" })
@@ -24197,8 +24655,6 @@ end
 local function looksMenu(anchor)
   openMenu({
     { label = "Ecstasy look", icon = "sparkles", run = function() Config.set("app.gui", "ecstasy") end },
-    { label = "Unnamed look", icon = "app-window", run = function() Config.set("app.gui", "unnamed") end },
-    { label = "Novoline look", icon = "layout-grid", checked = true, run = function() end },
     { label = "Vaderpaste look", icon = "layout-dashboard", run = function() Config.set("app.gui", "vaderpaste") end },
     { label = "Atlanta look", icon = "layout-panel-top", run = function() Config.set("app.gui", "atlanta") end },
     "divider",
@@ -26066,7 +26522,24 @@ function Section:button(spec)
   end))
   button.MouseButton2Click:Connect(function() if id and spec.bindable ~= false then keyMenu(id, spec.label, "button", line, chip, showKey) end end)
   tooltip(button, spec.tip or spec.desc)
-  return { row = { frame = line, label = label }, button = field, setText = function(value) label.Text = lower(value) end }
+  -- a small x at the right edge that removes what the button stands for (an emote). :x(run) draws it;
+  -- the function it gives back shows it (true) or hides it (false), and the button gives it the room it needs.
+  local function addX(run)
+    local mark, markOuter = fieldBox(line, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.fromOffset(18, 18), ZIndex = 3 })
+    local sign = text(mark, "x", { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 })
+    local press = hit(markOuter, { ZIndex = 9 })
+    press.MouseEnter:Connect(function() mark.BackgroundColor3 = C.fieldHi; wear(sign, "TextColor3") end)
+    press.MouseLeave:Connect(function() mark.BackgroundColor3 = C.field; unwear(sign); sign.TextColor3 = C.text end)
+    press.Activated:Connect(B.safe("vader.remove", function() if run then B.try("button.remove", run) end end))
+    tooltip(press, "Remove it")
+    local function show(on)
+      markOuter.Visible = on == true
+      outer.Size = on and UDim2.new(1, -21, 1, 0) or UDim2.fromScale(1, 1)
+    end
+    show(false)
+    return show
+  end
+  return { row = { frame = line, label = label }, button = field, setText = function(value) label.Text = lower(value) end, x = addX }
 end
 
 function Section:input(spec)
@@ -27725,7 +28198,24 @@ function Section:button(spec)
   end))
   button.MouseButton2Click:Connect(function() if id and spec.bindable ~= false then keyMenu(id, spec.label, "button", line, chip, showKey) end end)
   tooltip(button, spec.tip or spec.desc)
-  return { row = { frame = line, label = label }, button = field, setText = function(value) label.Text = shown(value) end }
+  -- a small x at the right edge that removes what the button stands for (an emote). :x(run) draws it;
+  -- the function it gives back shows it (true) or hides it (false), and the button gives it the room it needs.
+  local function addX(run)
+    local mark, markOuter = fieldBox(line, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.fromOffset(18, 18), ZIndex = 3 })
+    local sign = text(mark, "x", { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 })
+    local press = hit(markOuter, { ZIndex = 9 })
+    press.MouseEnter:Connect(function() mark.BackgroundColor3 = C.fieldHi; wear(sign, "TextColor3") end)
+    press.MouseLeave:Connect(function() mark.BackgroundColor3 = C.field; unwear(sign); sign.TextColor3 = C.text end)
+    press.Activated:Connect(B.safe("atlanta.remove", function() if run then B.try("button.remove", run) end end))
+    tooltip(press, "Remove it")
+    local function show(on)
+      markOuter.Visible = on == true
+      outer.Size = on and UDim2.new(1, -21, 1, 0) or UDim2.fromScale(1, 1)
+    end
+    show(false)
+    return show
+  end
+  return { row = { frame = line, label = label }, button = field, setText = function(value) label.Text = shown(value) end, x = addX }
 end
 
 function Section:input(spec)
@@ -48071,43 +48561,47 @@ local function page(hub)
 
     -- one button for each of the first few saved: a button can have a key
     local slots = page:section({ title = "Your emotes", icon = "star", desc = "Right-click one to give it a key." })
-    local buttons = {}
+    local buttons, removeButtons, removeShow = {}, {}, {}
     for index = 1, social.SLOTS do
       buttons[index] = slots:button({ id = "dahood.emote" .. index, label = "Empty", tip = "Plays the emote saved here.", text = "Play", run = function()
         local ok, why = social.play(index)
         if not ok then Window.toast({ title = "Not played", text = why, icon = "triangle-alert", tone = "warn" }) end
       end })
-    end
-    slots:custom({ name = "Saved", build = function(frame)
-      local list = UI.frame(frame, { Name = "List", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
-      UI.list(list, "y", 0)
-      local function rebuild()
-        for _, child in ipairs(list:GetChildren()) do
-          if child:IsA("Frame") then child:Destroy() end
-        end
-        local saved = Config.get("dahood.emotes")
-        for index, button in ipairs(buttons) do
-          local emote = saved[index]
-          local label = button.row and button.row.label
-          if label then label.Text = emote and (index .. "  ·  " .. emote.name) or (index .. "  ·  empty") end
-          -- (and what the list of keys calls it)
-          local bindable = Controls.bindables["dahood.emote" .. index]
-          if bindable then bindable.label = emote and ("Emote: " .. emote.name) or ("Emote " .. index) end
-        end
-        for index, emote in ipairs(saved) do
-          local row = UI.frame(list, { Name = "Emote", Size = UDim2.new(1, 0, 0, 34), LayoutOrder = index })
-          UI.text(row, emote.name, "label", "ink", { Position = UDim2.new(0, 14, 0.5, 0), AnchorPoint = Vector2.new(0, 0.5), TextSize = 13 })
-          UI.text(row, tostring(emote.id), "mono", "faint", { Position = UDim2.new(1, -164, 0.5, 0), AnchorPoint = Vector2.new(1, 0.5), TextSize = 11 })
-          local play = Controls.pillButton(row, "Play", nil, function() social.play(index) end)
-          play.AnchorPoint, play.Position = Vector2.new(1, 0.5), UDim2.new(1, -96, 0.5, 0)
-          local remove = Controls.pillButton(row, "Remove", nil, function() social.remove(index) end)
-          remove.Name = "Remove"
-          remove.AnchorPoint, remove.Position = Vector2.new(1, 0.5), UDim2.new(1, -14, 0.5, 0)
-        end
+      -- A small remove control sits beside Play; it is only shown for a filled slot.
+      -- Use the same adaptive neutral button palette as the rest of the hub.
+      -- Theme.bind resolves these tokens for the active Vaderpaste / Atlanta skin.
+      if buttons[index].x then
+        -- (Atlanta, Vaderpaste: a small x drawn the way that menu draws its own boxes)
+        removeShow[index] = buttons[index].x(function() social.remove(index) end)
+      elseif buttons[index].row.slot then
+        removeButtons[index] = Controls.pillButton(buttons[index].row.slot, "X", nil, function()
+          social.remove(index)
+        end, {
+          LayoutOrder = 4,
+          Name = "RemoveEmote",
+          Size = UDim2.fromOffset(36, 28),
+          AutomaticSize = Enum.AutomaticSize.None,
+          Visible = false,
+          ZIndex = 8,
+        })
       end
-      Config.on("dahood.emotes", function() if list.Parent then rebuild() end end)
-      rebuild()
-    end })
+    end
+    -- The slot labels are a view of the saved-emote config. Keep them in sync
+    -- both when the Social page is first built and after Save / config changes.
+    local function paintEmoteSlots()
+      local saved = Config.get("dahood.emotes") or {}
+      for index = 1, social.SLOTS do
+        local emote = saved[index]
+        local name = type(emote) == "table" and tostring(emote.name or emote.id or "") or ""
+        if name == "" then name = "Empty" end
+        buttons[index].setText(tostring(index) .. " · " .. name)
+        -- the x is there only for a slot that has an emote saved in it
+        if removeButtons[index] then removeButtons[index].Visible = type(emote) == "table" end
+        if removeShow[index] then removeShow[index](type(emote) == "table") end
+      end
+    end
+    paintEmoteSlots()
+    Config.on("dahood.emotes", paintEmoteSlots)
   end })
 end
 
