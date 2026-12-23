@@ -9563,7 +9563,177 @@ function Move.teleport(position)
   return true
 end
 
+-- ---------------------------------------------------------------- fake lag
+-- On your screen nothing changes. The pose the game SENDS about your body is the one that is wrong: after each physics step (Heartbeat, just
+-- before the network send) the body is put somewhere else, and put back before the next frame is drawn or simulated (render step, first, and
+-- Stepped). Anything else that moves the body in between (a speed option running on the same Heartbeat) keeps its move: see lagRestore.
+--   smooth: you glide, late, speeding up and slowing down; every so often you hang for a beat, hop forward and hurry to catch up.
+--           Never backwards: it replays your own path on a clock that only runs forward, so there is nothing to jitter.
+--   hitchy: late, little freezes that snap forward, quick drops into the floor.
+--   stutter: freeze, then jump.
+local lagReal, lagRealVel, lagSent, lagSentVel, lagBody = nil, nil, nil, nil, nil
+local lagFrozen, lagFrozenAt, lagHold = nil, 0, 0.25
+local lagTrail = {}
+local lagHeld, lagHoldUntil, lagNextHitch, lagNextDip, lagDipAt = nil, 0, 0, 0, -math.huge
+local lagPlay, lagLastAt, lagNextHang, lagHangUntil = nil, nil, 0, nil     -- smooth: the moment of your past being shown, and its hangs
+local DIP_DEEP, DIP_RISE = 0.16, 0.2      -- hitchy: seconds at the bottom, then seconds coming back up
+local lagGhostPose = nil                 -- the pose that was sent, kept after restore, for the ghost to draw
+
+local function lagForget()
+  lagFrozen, lagHeld, lagHoldUntil, lagNextHitch, lagNextDip, lagDipAt = nil, nil, 0, 0, 0, -math.huge
+  lagPlay, lagLastAt, lagNextHang, lagHangUntil = nil, nil, 0, nil
+  lagGhostPose = nil
+  table.clear(lagTrail)
+end
+local function about(value) return value * (0.65 + math.random() * 0.7) end
+-- further than this in one frame is a teleport, not running (a big speed setting covers a lot of ground a frame)
+local function teleportSize() return math.max(40, (O.speedValue or 0) * 0.1) end
+
+-- where the body was at the time `at`, from the trail of where it has been
+local function lagAt(at)
+  local from, to = lagTrail[1], lagTrail[1]
+  for i = 1, #lagTrail do
+    if lagTrail[i].t > at then break end
+    from, to = lagTrail[i], lagTrail[math.min(i + 1, #lagTrail)]
+  end
+  local alpha = to.t > from.t and math.clamp((at - from.t) / (to.t - from.t), 0, 1) or 0
+  return from.cf:Lerp(to.cf, alpha), from.vel:Lerp(to.vel, alpha)
+end
+local function lagRecord(now, real, vel)
+  local last = lagTrail[#lagTrail]
+  if last and (last.cf.Position - real.Position).Magnitude > teleportSize() then lagForget() end   -- a teleport or a respawn
+  lagTrail[#lagTrail + 1] = { t = now, cf = real, vel = vel }
+  while #lagTrail > 2 and now - lagTrail[2].t > 2.5 do table.remove(lagTrail, 1) end
+end
+
+local function lagSmooth(now)
+  local dt = lagLastAt and math.clamp(now - lagLastAt, 1 / 1000, 0.1) or 1 / 60
+  lagLastAt = now
+  local late = O.fakeLagLate / 1000
+  if not lagPlay then
+    lagPlay, lagHangUntil = now - late, nil
+    lagNextHang = now + about(O.fakeLagHangEvery)
+  end
+  if not lagHangUntil and O.fakeLagHang > 0 and now >= lagNextHang then
+    local length = about(O.fakeLagHang / 1000)
+    if math.random() < 0.15 then length = length * 1.7 end       -- now and then a longer one
+    lagHangUntil = now + length
+  end
+  if lagHangUntil then
+    if now < lagHangUntil then
+      local held = lagAt(lagPlay)
+      return held, Vector3.zero
+    end
+    lagHangUntil = nil
+    lagNextHang = now + about(O.fakeLagHangEvery)
+    -- the hop: nearly half of what the hang cost, at once; the rest is run off below
+    lagPlay = lagPlay + math.max(0, now - lagPlay - late) * 0.45
+  end
+  -- the clock runs faster when you are further behind than wanted and slower when nearer; what is wanted swells and shrinks
+  local sway = math.min(O.fakeLagSway, O.fakeLagLate, 150) / 1000
+  local want = late + sway * (0.65 * math.sin(now * 2.1) + 0.35 * math.sin(now * 4.7 + 1.3))
+  local rate = math.clamp(1 + (now - lagPlay - want) * 7, 0.55, 2.2)
+  lagPlay = math.min(lagPlay + dt * rate, now)
+  local cf, vel = lagAt(lagPlay)
+  -- the speed sent is how fast the replay is really going: their game carries you on by it between updates
+  return cf, vel * rate
+end
+
+local function lagHitchy(now)
+  if lagHeld and now >= lagHoldUntil then lagHeld = nil end       -- the stall ends: it all catches up at once
+  local cf, sendVel
+  if lagHeld then
+    cf, sendVel = lagHeld, Vector3.zero
+  else
+    cf, sendVel = lagAt(now - O.fakeLagLate / 1000)
+    if lagNextHitch == 0 then lagNextHitch = now + about(O.fakeLagEvery) end
+    if now >= lagNextHitch then
+      local length = about(O.fakeLagStall / 1000)
+      if math.random() < 0.2 then length = length * 1.8 end       -- now and then a long one: a big snap
+      lagHeld, lagHoldUntil = cf, now + length
+      lagNextHitch = lagHoldUntil + about(O.fakeLagEvery)
+      sendVel = Vector3.zero
+    end
+  end
+  if O.fakeLagDipDepth > 0 then
+    if lagNextDip == 0 then lagNextDip = now + about(O.fakeLagDipEvery) * 0.5 end
+    if now >= lagNextDip then lagDipAt, lagNextDip = now, now + about(O.fakeLagDipEvery) end
+    local since = now - lagDipAt
+    local deep = 0
+    if since < DIP_DEEP then deep = 1
+    elseif since < DIP_DEEP + DIP_RISE then deep = 1 - (since - DIP_DEEP) / DIP_RISE end
+    if deep > 0 then cf = cf + Vector3.new(0, -O.fakeLagDipDepth * deep, 0) end
+  end
+  return cf, sendVel
+end
+
+local function lagStutter(now, real, vel)
+  if not lagFrozen or now - lagFrozenAt >= lagHold then
+    -- let it through: where you are, thrown a little off it, with a push that makes their copy of you overshoot
+    lagFrozen, lagFrozenAt = real, now
+    lagHold = math.max(0.05, O.fakeLagHold / 1000 * (0.65 + math.random() * 0.7))
+    local angle = math.random() * math.pi * 2
+    local out = Vector3.new(math.cos(angle), 0, math.sin(angle))
+    return real + out * (math.random() * O.fakeLagJitter), vel + out * O.fakeLagSpike + Vector3.new(0, O.fakeLagSpike * 0.25, 0)
+  end
+  return lagFrozen, Vector3.zero
+end
+
+local function lagRestore()
+  local real, vel, sent, sentVel, body = lagReal, lagRealVel, lagSent, lagSentVel, lagBody
+  lagReal, lagRealVel, lagSent, lagSentVel, lagBody = nil, nil, nil, nil, nil
+  if not real then return end
+  local _, _, root = parts()
+  if not (root and root == body and root.Parent) then return end
+  local now, nowVel = root.CFrame, root.AssemblyLinearVelocity
+  -- what something else did to the body since it was sent off is kept, on top of the real spot
+  local moved = now.Position - sent.Position
+  if moved.Magnitude > teleportSize() then return end      -- it was teleported: it stays where it was put
+  local turn = real.Rotation
+  if (now.LookVector - sent.LookVector).Magnitude > 0.001 then turn = now.Rotation end
+  root.CFrame = turn + (real.Position + moved)
+  root.AssemblyLinearVelocity = (nowVel - sentVel).Magnitude > 0.01 and nowVel or vel
+end
+local function lagSend()
+  if not O.fakeLag then return end
+  if lagReal then lagRestore() end
+  local _, humanoid, root = parts()
+  if not (root and humanoid and humanoid.Health > 0) then lagForget(); return end
+  local now = os.clock()
+  local real, vel = root.CFrame, root.AssemblyLinearVelocity
+  local send, sendVel
+  if O.fakeLagLook == "stutter" then
+    send, sendVel = lagStutter(now, real, vel)
+  else
+    lagRecord(now, real, vel)
+    if O.fakeLagLook == "hitchy" then send, sendVel = lagHitchy(now) else send, sendVel = lagSmooth(now) end
+  end
+  lagReal, lagRealVel, lagBody = real, vel, root
+  lagGhostPose = send
+  root.CFrame = send
+  root.AssemblyLinearVelocity = sendVel
+  lagSent, lagSentVel = root.CFrame, root.AssemblyLinearVelocity
+end
+
+-- The pose the server is seeing right now (nil while fake lag is off, or before anything has been sent).
+function Move.lagGhost()
+  return lagGhostPose
+end
+
 function Move.define()
+  Config.define("move.fakeLag", false)
+  Config.define("move.fakeLagLook", "smooth")
+  Config.define("move.fakeLagLate", 300)
+  Config.define("move.fakeLagSway", 110)
+  Config.define("move.fakeLagHangEvery", 0.9)
+  Config.define("move.fakeLagHang", 130)
+  Config.define("move.fakeLagEvery", 0.8)
+  Config.define("move.fakeLagStall", 110)
+  Config.define("move.fakeLagDipEvery", 4)
+  Config.define("move.fakeLagDipDepth", 2.8)
+  Config.define("move.fakeLagHold", 250)
+  Config.define("move.fakeLagJitter", 2)
+  Config.define("move.fakeLagSpike", 60)
   Config.define("move.speed", false)
   Config.define("move.speedValue", 32)
   Config.define("move.speedMode", "humanoid")
@@ -9584,11 +9754,19 @@ function Move.start()
   Move.define()
   O = Config.mirror({ speed = "move.speed", speedValue = "move.speedValue", speedMode = "move.speedMode",
     jump = "move.jump", jumpValue = "move.jumpValue", infJump = "move.infJump", noclip = "move.noclip", clickTp = "move.clickTp",
-    gravity = "move.gravity", gravityValue = "move.gravityValue", antiTrip = "move.antiTrip", noCollide = "move.noCollide" })
+    gravity = "move.gravity", gravityValue = "move.gravityValue", antiTrip = "move.antiTrip", noCollide = "move.noCollide",
+    fakeLag = "move.fakeLag", fakeLagLook = "move.fakeLagLook", fakeLagSway = "move.fakeLagSway", fakeLagHangEvery = "move.fakeLagHangEvery", fakeLagHang = "move.fakeLagHang", fakeLagLate = "move.fakeLagLate", fakeLagEvery = "move.fakeLagEvery", fakeLagStall = "move.fakeLagStall",
+    fakeLagDipEvery = "move.fakeLagDipEvery", fakeLagDipDepth = "move.fakeLagDipDepth",
+    fakeLagHold = "move.fakeLagHold", fakeLagJitter = "move.fakeLagJitter", fakeLagSpike = "move.fakeLagSpike" })
   Move.options = O
-  B.connect(S.RunService.Heartbeat, physics, "move.physics")
+  -- one connection for both, so the speed step is always taken before the body is sent off (two connections could run either way round)
+  B.connect(S.RunService.Heartbeat, function(dt) lagRestore(); B.try("move.physics", physics, dt); lagSend() end, "move.fakelag")
   B.connect(S.RunService.Stepped, function() if O.noclip then noclipStep() end end, "move.noclip")
   B.connect(S.RunService.Stepped, antiTrip, "move.antitrip")
+  B.connect(S.RunService.Stepped, lagRestore, "move.fakelag.restore")
+  pcall(function() S.RunService:BindToRenderStep("EcstasyFakeLag", Enum.RenderPriority.First.Value, lagRestore) end)
+  Config.on("move.fakeLag", function(on) if not on then lagRestore(); lagForget() end end)
+  Config.on("move.fakeLagLook", function() lagForget() end)          -- (one look's clock means nothing to another)
   B.connect(S.RunService.Stepped, noCollide, "move.nocollide")
   Config.on("move.noclip", function(on) if not on then stopNoclip() end end)
   Config.on("move.speed", function(on) if not on then restore("speed") end end)
@@ -9620,13 +9798,218 @@ function Move.start()
     if hit then Move.teleport(hit.Position + Vector3.new(0, 3.2, 0)) end
   end, "move.clicktp")
   B.own(function()
+    lagRestore()
+    lagForget()
+    pcall(function() S.RunService:UnbindFromRenderStep("EcstasyFakeLag") end)
     stopNoclip(); restore("speed"); restore("jump")
     if tripped and tripped.Parent then tripStates(tripped, true) end
     for part in pairs(unCollided) do if part.Parent then part.CanCollide = true end end
     workspace.Gravity = baseGravity
   end)
+  if B.FakelagVis then B.FakelagVis.start() end
 end
 end
+
+do -- 24b_fakelag_visualize.lua
+-- ============================================================================
+--  24b fake-lag ghost    the you the server sees, drawn where it sees it
+--
+--  Fake lag shows everyone else a you that is late. This draws that you: a
+--  see-through chams copy at the exact pose the server is seeing right now.
+--  Two styles — Neon, a glowing shell that breathes, and Original, the plain
+--  chams — and a colour of your own. Drawn on this screen only: nothing is
+--  sent, and it is gone when it is off or the hub goes.
+-- ============================================================================
+local S, util, Config, Motion = B.S, B.util, B.Config, B.Motion
+local Vis = { model = nil, map = nil, highlight = nil, character = nil, count = 0 }
+B.FakelagVis = Vis
+
+function Vis.clear()
+  if Vis.model then pcall(function() Vis.model:Destroy() end) end
+  Vis.model, Vis.map, Vis.highlight, Vis.character, Vis.count = nil, nil, nil, nil, 0
+end
+
+-- a fresh, inert copy of the body, one part at a time: cloning the whole model
+-- (with its Humanoid) can be refused by the game, a single part cannot be. Each
+-- part is anchored and free, and is posed from the real one every frame.
+function Vis.build(character)
+  Vis.clear()
+  if not (character and character.Parent) then return end
+  Vis.character = character
+  local ghostModel = Instance.new("Model")
+  ghostModel.Name = "ECSTASY_FakelagGhost"
+  local map = {}
+  local n = 0
+  for _, real in ipairs(character:GetDescendants()) do
+    if real:IsA("BasePart") and string.sub(real.Name, 1, 8) ~= "ECSTASY_" then
+      local ok, ghost = pcall(function() return real:Clone() end)
+      if ok and ghost then
+        -- a cloned part keeps its Motor6D/Weld children, and those joints' Part0/Part1
+        -- still point back at the real body: they would weld the copy to you and drag
+        -- or kill you. Tear every joint, constraint and attachment out of the copy.
+        for _, child in ipairs(ghost:GetDescendants()) do
+          if child:IsA("JointInstance") or child:IsA("WeldConstraint") or child:IsA("Attachment") then
+            child:Destroy()
+          end
+        end
+        ghost.Anchored, ghost.CanCollide, ghost.CanQuery, ghost.CanTouch, ghost.CastShadow, ghost.Massless = true, false, false, false, false, true
+        ghost.Parent = ghostModel
+        map[real] = ghost
+        n += 1
+      end
+    end
+  end
+  if n == 0 then
+    ghostModel:Destroy()
+    warn("[FakelagVis] build: 0 parts cloned, ghost not made")
+    return
+  end
+  ghostModel.Parent = workspace
+  Vis.model, Vis.map, Vis.count = ghostModel, map, n
+  warn("[FakelagVis] build: " .. n .. " parts cloned")
+  Vis.apply()
+end
+
+function Vis.apply()
+  local o = Vis.o
+  local model, map, color = Vis.model, Vis.map, o.color
+  if not (model and map) then return end
+  local highlight = Vis.highlight
+  if not highlight then
+    highlight = Instance.new("Highlight")
+    highlight.Name = "ECSTASY_FakelagGlow"
+    highlight.Adornee = model
+    highlight.Parent = model
+    Vis.highlight = highlight
+  end
+  highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+  highlight.FillColor, highlight.OutlineColor = color, color
+  highlight.FillTransparency = 1 - math.clamp(o.fill / 100, 0, 1)
+  highlight.OutlineTransparency = 0
+  if o.style == "neon" then
+    for real, ghost in pairs(map) do
+      ghost.Material = Enum.Material.Neon
+      ghost.Color = color
+      ghost.Transparency = 0.3
+      if ghost:IsA("MeshPart") and ghost.TextureID ~= "" then ghost.TextureID = "" end
+    end
+  else
+    for real, ghost in pairs(map) do
+      ghost.Material = real.Material
+      ghost.Color = real.Color
+      ghost.Transparency = math.max(real.Transparency, 0.55)
+      if ghost:IsA("MeshPart") then
+        local tid = real.TextureID
+        if ghost.TextureID ~= tid then ghost.TextureID = tid end
+      end
+    end
+  end
+end
+
+-- hide the copy without rebuilding it: unparent it, and it is put back when needed
+local function hide()
+  local model = Vis.model
+  if model and model.Parent then model.Parent = nil end
+end
+
+-- ---------------------------------------------------------------- debug
+-- a one-line report, once a second, so the reason it is hidden is visible
+local function status()
+  local o = Vis.o
+  local character = B.LP.Character
+  local hasChar = character ~= nil and character.Parent ~= nil
+  local root = hasChar and (character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart) or nil
+  local sent = B.Move.lagGhost and B.Move.lagGhost() or nil
+  local dist = -1
+  if sent and root and root.Parent then dist = (sent.Position - root.CFrame.Position).Magnitude end
+  warn(string.format("[FakelagVis] enabled=%s fakelag=%s char=%s root=%s model=%s parent=%s sent=%s dist=%.2f style=%s",
+    tostring(o and o.enabled == true),
+    tostring(Config.get("move.fakeLag") == true),
+    tostring(hasChar),
+    tostring(root ~= nil),
+    tostring(Vis.model ~= nil),
+    tostring(Vis.model ~= nil and Vis.model.Parent ~= nil),
+    tostring(sent ~= nil),
+    dist,
+    tostring(o and o.style)))
+end
+
+local function frame()
+  local o = Vis.o
+  local character = B.LP.Character
+  if not (o.enabled and Config.get("move.fakeLag") == true) or not (character and character.Parent) then
+    Vis.clear()
+    return
+  end
+  if not Vis.debugAt or os.clock() - Vis.debugAt > 1 then
+    Vis.debugAt = os.clock()
+    status()
+  end
+  if Vis.character ~= character then Vis.build(character) end
+  local model, map = Vis.model, Vis.map
+  if not (model and map) then return end
+  local root = character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
+  local sent = B.Move.lagGhost and B.Move.lagGhost()
+  if not (root and root.Parent) or not sent then
+    hide()
+    return
+  end
+  local delta = sent * root.CFrame:Inverse()
+  if (sent.Position - root.CFrame.Position).Magnitude < 0.25 then
+    hide()
+    return
+  end
+  if not model.Parent then model.Parent = workspace end
+  local t = os.clock()
+  local pulse = 0.5 + 0.5 * math.sin(t * 5)
+  if o.style == "neon" then
+    local glow = o.color:Lerp(Color3.new(1, 1, 1), pulse * 0.18)
+    if Vis.highlight then
+      Vis.highlight.FillTransparency = 1 - math.clamp(o.fill / 100, 0, 1) * (0.72 + 0.28 * pulse)
+    end
+    for real, ghost in pairs(map) do
+      if real.Parent then
+        ghost.CFrame = delta * real.CFrame
+        ghost.Color = glow
+        ghost.Transparency = 0.26 + pulse * 0.14
+      end
+    end
+  else
+    for real, ghost in pairs(map) do
+      if real.Parent then
+        ghost.CFrame = delta * real.CFrame
+        ghost.Transparency = math.max(real.Transparency, 0.55)
+      end
+    end
+  end
+end
+
+function Vis.define()
+  Config.define("move.fakeLagVis", false)
+  Config.define("move.fakeLagVisStyle", "neon")
+  Config.define("move.fakeLagVisColor", util.hex("4DEEFF"))
+  Config.define("move.fakeLagVisFill", 55)
+end
+
+function Vis.start()
+  if Vis.started then return end
+  Vis.started = true
+  Vis.define()
+  Vis.o = Config.mirror({ enabled = "move.fakeLagVis", style = "move.fakeLagVisStyle", color = "move.fakeLagVisColor", fill = "move.fakeLagVisFill" })
+  for _, id in ipairs({ "move.fakeLagVisStyle", "move.fakeLagVisColor", "move.fakeLagVisFill" }) do
+    Config.on(id, function() B.try("fakelagvis.apply", Vis.apply) end)
+  end
+  Config.on("move.fakeLagVis", function(on) if not on then Vis.clear() end end)
+  B.connect(B.LP.CharacterAdded, function(character)
+    character:WaitForChild("HumanoidRootPart", 10)
+    Vis.clear()
+  end, "fakelagvis.respawn")
+  Motion.every(function() B.try("fakelagvis.frame", frame) end, nil, "fakelagvis.frame")
+  B.onUnload:connect(Vis.clear)
+  warn("[FakelagVis] started")
+end
+end
+
 do -- 25_world.lua
 -- ============================================================================
 --  25 world    lighting, camera, crosshair, server tools
@@ -14015,6 +14398,28 @@ B.pages[#B.pages + 1] = function()
     local tp = page:section({ title = "Teleport", icon = "map-pin", column = 2, weight = 3 })
     tp:toggle({ id = "move.clickTp", label = "Click teleport", desc = "Hold Ctrl and click where you want to stand." })
     tp:note({ icon = "info", text = "Games with server-side movement checks can rubber-band or kick. Start low and raise it." })
+
+    local lag = page:section({ title = "Fake lag", icon = "wifi", column = 2, weight = 3 })
+    lag:toggle({ id = "move.fakeLag", label = "Fake lag", desc = "You move normally on your screen. To everyone else you are late, like a very high ping.", children = function(sub)
+      sub:segmented({ id = "move.fakeLagLook", label = "Look", tip = "Smooth: glides, hangs a beat, catches up. Hitchy: freezes and snaps. Stutter: freeze, then jump.", options = { { "smooth", "Smooth" }, { "hitchy", "Hitchy" }, { "stutter", "Stutter" } } })
+      sub:slider({ id = "move.fakeLagLate", label = "Delay (smooth, hitchy)", desc = "How late they see everything you do.", min = 0, max = 1000, step = 10, format = function(v) return v .. " ms" end })
+      sub:slider({ id = "move.fakeLagSway", label = "Drift (smooth)", desc = "How much you slide slower and faster. 0 is a plain delay.", min = 0, max = 150, step = 5, format = function(v) return v .. " ms" end })
+      sub:slider({ id = "move.fakeLagHangEvery", label = "Hang every (smooth)", desc = "Time between the beats where you hang and then catch up.", min = 0.3, max = 4, step = 0.1, format = function(v) return string.format("%.1f s", v) end })
+      sub:slider({ id = "move.fakeLagHang", label = "Hang length (smooth)", desc = "How long each hang lasts. 0 turns them off.", min = 0, max = 400, step = 10, format = function(v) return v .. " ms" end })
+      sub:slider({ id = "move.fakeLagEvery", label = "Hitch every (hitchy)", desc = "Time between the little freezes.", min = 0.2, max = 4, step = 0.1, format = function(v) return string.format("%.1f s", v) end })
+      sub:slider({ id = "move.fakeLagStall", label = "Hitch length (hitchy)", desc = "How long each freeze lasts before you snap forward.", min = 40, max = 600, step = 10, format = function(v) return v .. " ms" end })
+      sub:slider({ id = "move.fakeLagDipEvery", label = "Floor drop every (hitchy)", desc = "Time between drops into the floor.", min = 0.6, max = 12, step = 0.2, format = function(v) return string.format("%.1f s", v) end })
+      sub:slider({ id = "move.fakeLagDipDepth", label = "Floor drop depth (hitchy)", desc = "About 2.8 is up to your waist. 0 turns it off.", min = 0, max = 5, step = 0.1, format = function(v) return string.format("%.1f studs", v) end })
+      sub:slider({ id = "move.fakeLagHold", label = "Freeze time (stutter)", desc = "How long they see you stuck before you jump.", min = 60, max = 900, step = 10, format = function(v) return v .. " ms" end })
+      sub:slider({ id = "move.fakeLagJitter", label = "Jump size (stutter)", desc = "Studs you are thrown off the real spot each jump.", min = 0, max = 10, step = 0.5, format = function(v) return v .. " studs" end })
+      sub:slider({ id = "move.fakeLagSpike", label = "Fling (stutter)", desc = "The kick on each jump.", min = 0, max = 300, step = 5 })
+    end })
+    lag:toggle({ id = "move.fakeLagVis", label = "Ghost", desc = "A chams copy of you where the server sees you. Neon is a glowing shell; Original is the plain chams.", children = function(sub)
+      sub:segmented({ id = "move.fakeLagVisStyle", label = "Style", tip = "Neon: a glowing shell that breathes. Original: the plain chams.", options = { { "neon", "Neon" }, { "original", "Original" } } })
+      sub:color({ id = "move.fakeLagVisColor", label = "Colour", tip = "The ghost's colour." })
+      sub:slider({ id = "move.fakeLagVisFill", label = "Fill", desc = "0 is an outline, 100 is solid.", min = 0, max = 100, step = 5, suffix = "%" })
+    end })
+    lag:note({ icon = "info", text = "Games that check where you are on the server can rubber-band you back or kick. Raise the freeze time slowly." })
 
     local reset = page:section({ title = "Reset", icon = "refresh-cw", column = 2, weight = 2 })
     reset:button({ id = "move.forceReset", label = "Force reset", desc = "Kills your character so the game respawns you. Tries each way in turn until one works. Bind it to a key.", text = "Reset", style = "danger", run = function() B.forceReset() end })
