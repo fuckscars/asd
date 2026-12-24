@@ -8469,6 +8469,11 @@ local chamsBudget = 0
 local order = {}          -- the roster, nearest first, when that matters
 
 local function colorFor(entry, o)
+  -- sticky aim's own colour first: whoever silent sticky is locked on
+  if B.Silent and B.Silent.stickyTarget == entry then
+    local sticky = Config.get("silent.stickyColor")
+    if sticky then return sticky end
+  end
   if o.markTarget then
     if B.Aim and B.Aim.target == entry then return o.targetColor end
     if B.Silent and B.Silent.target == entry then return o.targetColor end
@@ -9111,15 +9116,20 @@ local function pick(camera, origin, now)
     local part = (wantParts.head and pinned.head) or (wantParts.torso and (joints.UpperTorso or joints.Torso)) or (wantParts.root and pinned.root) or pinned.head or pinned.root
     if part then return pinned, part, camera:WorldToViewportPoint(part.Position + Vector3.new(0, O.offset, 0)) end
   end
-  -- keep the current target while it stays valid and close to the crosshair
+  -- keep the current target while it stays valid: sticky holds it no matter what
   local current = Aim.target
   if current then
     if valid(current, camPos) then
       if O.sticky then
-        local part, screen, distance = aimPoint(current, camera, origin)
-        if part and distance <= radius * 1.6 and (not O.wallCheck or visible(camera, current, part.Position)) then
-          return current, part, screen
+        -- hard sticky: stay on this one until let go — out of the circle, behind a
+        -- wall or behind the camera, or someone else standing closer, nothing takes it off them
+        local part, screen = aimPoint(current, camera, origin)
+        if not part then
+          -- (turned right around on them: aim straight at the head/root anyway)
+          part = current.head or current.root
+          if part then screen = camera:WorldToViewportPoint(part.Position + Vector3.new(0, O.offset, 0)) end
         end
+        if part then return current, part, screen end
       end
     else
       -- dead, gone or no longer allowed: the next one is not taken at once
@@ -14129,7 +14139,7 @@ B.pages[#B.pages + 1] = function()
     pick:slider({ id = "aim.fov", label = "Field of view", desc = "Only players inside this circle are considered. All the way right is the whole screen.", min = 10, max = Aim.WHOLE,
       step = 5, curve = 2, valueWidth = 96, format = function(v) return v >= Aim.WHOLE and "Whole screen" or (util.comma(v) .. " px") end })
     pick:slider({ id = "aim.range", label = "Range", desc = "All the way right is no limit.", min = 25, max = Aim.FAR, step = 25, curve = 3.2, valueWidth = 84, format = reach(Aim.FAR) })
-    pick:toggle({ id = "aim.sticky", label = "Stay on one target", desc = "Keeps the same player until they leave the circle.", bindable = false })
+    pick:toggle({ id = "aim.sticky", label = "Sticky aim", desc = "Stays locked on your target until you let go, no matter what.", bindable = false })
     pick:slider({ id = "aim.switchDelay", label = "Wait before the next target", desc = "After one goes down.", min = 0, max = 1500, step = 25, suffix = " ms" })
     pick:toggle({ id = "players.npcs", label = "Include NPCs", desc = "Also aim at, and draw, bots and mobs: anything with a humanoid that no player owns. Up to 150.", bindable = false })
     pick:toggle({ id = "aim.onlyMarked", label = "Only marked targets", desc = "If anyone is marked as a target in the Players tab, no one else is aimed at.", bindable = false })
@@ -14212,6 +14222,11 @@ B.pages[#B.pages + 1] = function()
       silent:toggle({ id = "silent.enabled", label = "Silent aim", desc = "Your shots go to the player nearest your crosshair. The camera does not move." })
       silent:segmented({ id = "silent.mode", label = "Active", tip = "Always on, or only while you hold the key.", options = { { "always", "Always" }, { "hold", "While held" } }, width = 226 })
       silent:keybind({ id = "silent.key", label = "Key", desc = "Used by While held." })
+      silent:toggle({ id = "silent.sticky", label = "Sticky aim", desc = "Locks onto whoever silent aim is on until you let go, no matter what.", children = function(sub)
+        sub:segmented({ id = "silent.stickyMode", label = "Active", tip = "Hold the key to lock, or press to lock and press again to unlock.", options = { { "hold", "While held" }, { "toggle", "Toggle" } }, width = 226 })
+        sub:keybind({ id = "silent.stickyKey", label = "Sticky key", desc = "Hold (or toggle) to stay locked on one player." })
+        sub:color({ id = "silent.stickyColor", label = "Colour", tip = "The ESP colour of the player you are locked on." })
+      end })
       silent:dropdown({ id = "silent.part", label = "Aim at", desc = "Which part the shots go to.", options = { { "head", "Head" }, { "torso", "Torso" }, { "root", "Centre" }, { "random", "Random" } } })
       silent:slider({ id = "silent.fov", label = "Field of view", desc = "Only players inside this circle. All the way right is the whole screen.", min = 10, max = Aim.WHOLE, step = 5, curve = 2, valueWidth = 96,
         format = function(v) return v >= Aim.WHOLE and "Whole screen" or (util.comma(v) .. " px") end })
@@ -15019,7 +15034,7 @@ do -- 41_silent.lua
 -- ============================================================================
 local S, util, Motion, T, UI, Config, Roster = B.S, B.util, B.Motion, B.T, B.UI, B.Config, B.Roster
 local UIS = S.UserInputService
-local Silent = { target = nil }
+local Silent = { target = nil, stickyTarget = nil }
 B.Silent = Silent
 -- Two ways to redirect a shot: hooks on the engine's ray calls (needs hookmetamethod), and the game's own aim function, for games built
 -- like Da Hood (a gun asks GunHandler.getAim where it points): that one needs nothing but require.
@@ -15035,6 +15050,7 @@ local rayParams
 local gui, ring, ringStroke
 local rollAt, hitNow, partPick = 0, true, "head"
 local running = false
+local stickyToggled = false
 
 local checkcaller_ = type(checkcaller) == "function" and checkcaller or function() return false end
 local newcclosure_ = type(newcclosure) == "function" and newcclosure or function(f) return f end
@@ -15062,6 +15078,10 @@ function Silent.define()
   Config.define("silent.useModule", true)
   Config.define("silent.everyRay", false)
   Config.define("silent.skipDowned", true)
+  Config.define("silent.sticky", false)
+  Config.define("silent.stickyMode", "hold")
+  Config.define("silent.stickyKey", "None")
+  Config.define("silent.stickyColor", util.hex("FF5CCD"))
 end
 
 -- the ray the game asked for, turned toward the target: nil when it should be left alone
@@ -15312,10 +15332,20 @@ local function partOf(entry)
   return entry.head or entry.root
 end
 
+-- a locked-on target only has to still be shootable at all: the circle, the range
+-- and the walls do not shake it off while sticky aim holds it
+local function stickyUsable(entry)
+  local root = entry.root
+  return entry.alive and root and root.Parent and not Roster.isHidden(entry)
+    and not (O.teamCheck and not Roster.isEnemy(entry))
+    and not (O.skipDowned and Roster.isDowned(entry))
+    and not (O.ignoreFriends and Roster.isFriend(entry))
+end
+
 local function step()
   spent = 0
   cam = workspace.CurrentCamera
-  if not cam then aimPos, aimPart, Silent.target = nil, nil, nil; return end
+  if not cam then aimPos, aimPart, Silent.target, Silent.stickyTarget = nil, nil, nil, nil; return end
   camPos = cam.CFrame.Position
   local locked = UIS.MouseBehavior == Enum.MouseBehavior.LockCenter
   local origin = locked and cam.ViewportSize * 0.5 or UIS:GetMouseLocation()
@@ -15340,7 +15370,19 @@ local function step()
     partPick = PICKS[math.random(#PICKS)]
   end
   local on = O.mode == "always" or Config.keyDown(O.key)
-  if not on or B.Window.anyOpen() or not hitNow then aimPos, aimPart, Silent.target = nil, nil, nil; return end
+  if not on or B.Window.anyOpen() or not hitNow then aimPos, aimPart, Silent.target, Silent.stickyTarget = nil, nil, nil, nil; return end
+
+  -- sticky aim: hold (or toggle) the lock and shots keep going to whoever it is on,
+  -- even as they leave the circle or someone closer walks past
+  local stickyOn = O.sticky and (O.stickyMode == "toggle" and stickyToggled or Config.keyDown(O.stickyKey))
+  local current = Silent.target
+  if stickyOn and current and stickyUsable(current) then
+    local part = partOf(current)
+    local point = part.Position
+    if O.predict > 0 and current.root then point = point + current.root.AssemblyLinearVelocity * (O.predict / 1000) end
+    aimPos, aimPart, Silent.target, Silent.stickyTarget = point, part, current, current
+    return
+  end
 
   local best, bestPart, bestD
   local pinned = B.Strafe and B.Strafe.active and B.Strafe.target
@@ -15363,10 +15405,11 @@ local function step()
       end
     end
   end
-  if not best then aimPos, aimPart, Silent.target = nil, nil, nil; return end
+  if not best then aimPos, aimPart, Silent.target, Silent.stickyTarget = nil, nil, nil, nil; return end
   local point = bestPart.Position
   if O.predict > 0 and best.root then point = point + best.root.AssemblyLinearVelocity * (O.predict / 1000) end
   aimPos, aimPart, Silent.target = point, bestPart, best
+  Silent.stickyTarget = nil
 end
 
 local function refresh()
@@ -15408,7 +15451,9 @@ function Silent.start()
   O = Config.mirror({ enabled = "silent.enabled", mode = "silent.mode", key = "silent.key", fov = "silent.fov", showFov = "silent.showFov", range = "silent.range",
     part = "silent.part", hitChance = "silent.hitChance", predict = "silent.predict", teamCheck = "silent.teamCheck", wallCheck = "silent.wallCheck",
     ignoreFriends = "silent.ignoreFriends", hooks = "silent.hooks", useRays = "silent.useRays", useCamera = "silent.useCamera", useMouse = "silent.useMouse",
-    useModule = "silent.useModule", skipDowned = "silent.skipDowned", everyRay = "silent.everyRay", wallbang = "silent.wallbang", magic = "silent.magic" })
+    useModule = "silent.useModule", skipDowned = "silent.skipDowned", everyRay = "silent.everyRay", wallbang = "silent.wallbang", magic = "silent.magic",
+    sticky = "silent.sticky", stickyMode = "silent.stickyMode", stickyKey = "silent.stickyKey",
+    stickyColor = "silent.stickyColor" })
   Roster.start()
   pcall(function() mouseObj = B.LP:GetMouse() end)
   gui = B.screen(8499)
@@ -15417,6 +15462,14 @@ function Silent.start()
   ringStroke = Instance.new("UIStroke")
   ringStroke.Thickness, ringStroke.Transparency, ringStroke.Parent = 1.25, 0.35, ring
   Config.on("silent.enabled", refresh)
+  -- sticky aim toggle key (hold needs nothing: the step reads the key each frame)
+  B.connect(UIS.InputBegan, function(input, processed)
+    if O.stickyMode ~= "toggle" or not O.sticky or Config.capturing then return end
+    if input.UserInputType == Enum.UserInputType.Keyboard and UIS:GetFocusedTextBox() then return end
+    if input.UserInputType ~= Enum.UserInputType.Keyboard and processed then return end
+    if Config.keyName(input) == O.stickyKey then stickyToggled = not stickyToggled end
+  end, "silent.sticky.toggle")
+  Config.on("silent.sticky", function(on) if not on then stickyToggled = false end end)
   -- (a method switched on later, while silent aim runs, gets its hook then)
   for _, id in ipairs({ "silent.hooks", "silent.useRays", "silent.useCamera", "silent.useMouse" }) do
     Config.on(id, function() if running and Silent.canHook then installRays() end end)
@@ -32572,7 +32625,7 @@ local function start(hub)
     local pack = LP:FindFirstChildOfClass("Backpack")
     if pack then
       for _, item in ipairs(character:GetChildren()) do
-        if item:IsA("Tool") and not GUN[item.Name] then item.Parent = pack end
+        if item:IsA("Tool") and not GUN[item.Name] and not (DH.flame and DH.flame.isFlame(item) and DH.flame.on()) then item.Parent = pack end
       end
     end
     for _, name in ipairs(selected()) do
@@ -32963,6 +33016,32 @@ local function start(hub)
         end
       end
     end
+    -- (the Flamethrower, picked with the guns: bought when not owned, its ammo bought when short)
+    if DH.flame and DH.flame.on() then
+      local flame = DH.flame
+      if not flame.has() then
+        if O.autoGuns and not (failed[flame.name] and now - failed[flame.name] < 20) then
+          local pad = findPad(flame.name, nearTo, true)
+          if pad and priceOf(pad) <= money then
+            money -= priceOf(pad)
+            list[#list + 1] = { gun = flame.name, pad = pad }
+          elseif pad then lacking += priceOf(pad) end
+        end
+      elseif O.autoAmmo and not (failed[flame.ammo] and now - failed[flame.ammo] < 20) then
+        local tool = flame.tool()
+        local max = numberOf(tool, "MaxAmmo", 0)
+        if max <= 0 then max = 70 end
+        local held = reserve(flame.name)
+        local empty = numberOf(tool, "Ammo", 0) <= 0
+        if (quiet and not hot and held < max) or (held == 0 and empty) then
+          local pad = findPad(ammoItem(flame.name), nearTo, true)
+          if pad and priceOf(pad) <= money then
+            money -= priceOf(pad)
+            list[#list + 1] = { gun = flame.name, pad = pad, goal = max * math.max(O.mags, 1) }
+          elseif pad then lacking += priceOf(pad) end
+        end
+      end
+    end
     -- Armor: whenever it is under what is asked for, and before anything else on the list. (It was
     -- only bought between kills: seen live, a body that had lost its armor to one Rifle shot never
     -- bought it again while its target lived, and every hit after that knocked it. A fresh body is
@@ -33000,7 +33079,7 @@ local function start(hub)
         local before = armorOf(B.character())
         ok = buy(item.pad, what, function() return armorOf(B.character()) > before end)
       elseif item.goal then
-        what = GUN[name].label .. " ammo"
+        what = ((DH.flame and name == DH.flame.name) and "Flamethrower" or GUN[name].label) .. " ammo"
         -- every box wanted, clicked at the rate the server takes them, then one wait for the answer
         -- (a box per answer was 0.3 s a box; this is 0.135)
         local per = tonumber(string.match(item.pad.Name, "^(%d+) ")) or 1
@@ -33011,11 +33090,13 @@ local function start(hub)
           ok = side.buyMany(item.pad, what, boxes, function() return reserve(name) >= before + per * boxes end, function() return reserve(name) > before end)
         end
       else
-        what = GUN[name].label
-        ok = buy(item.pad, what, function() return myTool(name) ~= nil end)
+        local isFlame = DH.flame and name == DH.flame.name
+        what = isFlame and "Flamethrower" or GUN[name].label
+        ok = buy(item.pad, what, function() if isFlame then return DH.flame.has() end return myTool(name) ~= nil end)
       end
       if not ok and DH.on then
         failed[name] = os.clock()
+        if item.goal and DH.flame and name == DH.flame.name then failed[DH.flame.ammo] = os.clock() end
         if not item.armor then
           Window.toast({ title = "Could not buy " .. what, text = "Trying again in 20 seconds.", icon = "triangle-alert", tone = "warn" })
         end
@@ -36236,6 +36317,11 @@ local function start(hub)
       drop()
       return
     end
+    -- (Flamethrower, dahood_flame.lua: picked with the guns, it burns the one up in the open)
+    if player and DH.flame and DH.flame.on() and DH.flame.step(player, state, me, now) then
+      drop()
+      return
+    end
     if not visit then
       local list = shopping(aimAt and aimAt.Position or (home and home.Position), now, not fighting)
       if #list > 0 then
@@ -38434,6 +38520,15 @@ local function ragebotPage(hub)
     local guns = page:section({ title = "Guns", icon = "swords" })
     local options = {}
     for _, gun in ipairs(GUNS) do options[#options + 1] = { gun.name, gun.label } end
+    options[#options + 1] = { "[Flamethrower]", "Flamethrower" }
+    guns:button({ label = "Record flamethrower", tip = "For 10 seconds, writes down what the game sends to the server (and what this script sends), and copies it. Do it once by hand and once with the ragebot burning, and paste both.", text = "Record", bindable = false, run = function()
+      local ok, why = DH.flame.record(10)
+      if ok then
+        Window.toast({ title = "Recording for 10 seconds", text = "Use the flamethrower by hand now.", icon = "circle", time = 4 })
+      else
+        Window.toast({ title = "Could not record", text = tostring(why), icon = "triangle-alert", tone = "bad" })
+      end
+    end })
     guns:multi({ id = "dahood.guns", label = "Guns", desc = "All held at once. Fists and wallet are put away.",
       options = options, default = { "[Rifle]", "[AUG]" }, empty = "None" })
     guns:segmented({ id = "dahood.fire", label = "Fire mode", desc = "Knock first: hardest shot first. Every gun: each gun takes a turn.",
@@ -44345,6 +44440,330 @@ end
 
 DH.parts[#DH.parts + 1] = { id = "esp", start = start }
 end
+do -- dahood_flame.lua
+-- ============================================================================
+--  Da Hood     Flamethrower: pick it with the guns and the ragebot burns with it
+--
+--  The ragebot treats it as one more gun it can be given: bought when it is not owned, its ammo bought
+--  when it runs short, reloaded when it is empty. While someone is up and in the open the body goes
+--  close behind them, turned to them (the flame goes where the body faces), and the trigger is held.
+-- ============================================================================
+local B = B or ...
+local S, Config = B.S, B.Config
+local DH = B.DaHood
+local Flame = { name = "[Flamethrower]", ammo = "[Flamethrower Ammo]", fired = 0 }
+DH.flame = Flame
+
+local function chosen()
+  local list = Config.get("dahood.guns")
+  return type(list) == "table" and table.find(list, Flame.name) ~= nil
+end
+function Flame.on() return DH.on and chosen() end
+function Flame.isFlame(item)
+  return item and item:IsA("Tool") and string.find(string.lower(item.Name), "flame", 1, true) ~= nil
+end
+local function find()
+  local character = B.character()
+  if character then
+    for _, item in ipairs(character:GetChildren()) do if Flame.isFlame(item) then return item, true end end
+  end
+  local pack = B.LP:FindFirstChildOfClass("Backpack")
+  if pack then
+    for _, item in ipairs(pack:GetChildren()) do if Flame.isFlame(item) then return item, false end end
+  end
+  return nil, false
+end
+function Flame.has() return (find()) ~= nil end
+function Flame.tool() return (find()) end
+
+-- the body's animations, stopped while it burns (the hand moves with them, and the flame with the hand), given back after
+local function stillBody(on)
+  local character = B.character()
+  if not character then return end
+  local animate = character:FindFirstChild("Animate")
+  if on then
+    if animate and animate:IsA("LocalScript") and not Flame.animateWas then
+      Flame.animateWas = { animate, animate.Disabled }
+      animate.Disabled = true
+    end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+    if animator then
+      for _, track in ipairs(animator:GetPlayingAnimationTracks()) do pcall(function() track:Stop(0) end) end
+    end
+  elseif Flame.animateWas then
+    local was = Flame.animateWas
+    Flame.animateWas = nil
+    if was[1] and was[1].Parent then was[1].Disabled = was[2] end
+  end
+end
+
+local function lift()
+  if Flame.pressed then
+    Flame.pressed = false
+    if type(mouse1release) == "function" then pcall(mouse1release) end
+  end
+end
+local function release()
+  local tool, held = find()
+  if tool and held then
+    pcall(function() tool:Deactivate() end)
+    local pack = B.LP:FindFirstChildOfClass("Backpack")
+    if pack then tool.Parent = pack end
+  end
+  lift()
+  Flame.burning, Flame.aimAt, Flame.tool_ = false, nil, nil
+  Flame.begunAt, Flame.station = nil, nil
+  stillBody(false)
+end
+Flame.release = release
+
+-- Recording: for a few seconds, every call the game's own scripts make to the server is written down (the name of the remote
+-- and what it was given), so what a hand-fired flamethrower sends can be read off and matched. Nothing is hooked until
+-- the button is pressed.
+local function show(value, depth)
+  local kind = typeof(value)
+  if kind == "string" then return string.format("%q", value) end
+  if kind == "Instance" then return "<" .. value.ClassName .. " " .. value:GetFullName() .. ">" end
+  if kind == "table" then
+    if (depth or 0) >= 2 then return "{...}" end
+    local out, count = {}, 0
+    for key, item in pairs(value) do
+      count += 1
+      if count > 12 then out[#out + 1] = "..."; break end
+      out[#out + 1] = tostring(key) .. "=" .. show(item, (depth or 0) + 1)
+    end
+    return "{" .. table.concat(out, ", ") .. "}"
+  end
+  return tostring(value)
+end
+function Flame.record(seconds)
+  if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+    return false, "this executor has no hookmetamethod"
+  end
+  seconds = seconds or 10
+  local log, started = {}, os.clock()
+  -- what this body and the tool are like at the start, to be read next to a recording made by hand
+  local me, tool = B.character(), Flame.tool()
+  local humanoid = me and me:FindFirstChildOfClass("Humanoid")
+  local root = B.root()
+  log[#log + 1] = string.format("state: tool %s, enabled %s | humanoid %s, health %s | root anchored %s | forcefield %s | mouse1press %s mousemoveabs %s | burning %s",
+    tool and tool.Parent and tool.Parent.Name or "none", tostring(tool and tool.Enabled), humanoid and tostring(humanoid:GetState()) or "none",
+    humanoid and tostring(humanoid.Health) or "?", root and tostring(root.Anchored) or "?", tostring(me and me:FindFirstChildOfClass("ForceField") ~= nil),
+    tostring(type(mouse1press) == "function"), tostring(type(mousemoveabs) == "function"), tostring(Flame.burning))
+  local effects = me and DH.api.effectsOf(me)
+  if effects then
+    for _, item in ipairs(effects:GetChildren()) do
+      log[#log + 1] = "effect " .. item.Name .. (item:IsA("ValueBase") and (" = " .. tostring(item.Value)) or "")
+    end
+  end
+  Flame.recording = true
+  if not Flame.hooked then
+    Flame.hooked = true
+    local old
+    old = hookmetamethod(game, "__namecall", (newcclosure or function(f) return f end)(function(self, ...)
+      if Flame.recording then
+        local method = getnamecallmethod()
+        if method == "FireServer" or method == "InvokeServer" then
+          local ours = checkcaller and checkcaller()
+          local args = table.pack(...)
+          local parts = {}
+          for index = 1, math.min(args.n, 8) do parts[index] = show(args[index]) end
+          local line = string.format("%.2f  %s%s:%s(%s)", os.clock() - started, ours and "[script] " or "", self.Name, method, table.concat(parts, ", "))
+          local isMouse = string.find(line, "UpdateMousePosI2", 1, true) ~= nil
+          if #log < 700 and (not isMouse or os.clock() - (Flame.lastMouseLog or 0) > 0.45) then
+            if isMouse then Flame.lastMouseLog = os.clock() end
+            log[#log + 1] = line
+          end
+        end
+      end
+      return old(self, ...)
+    end))
+  end
+  task.delay(seconds, function()
+    Flame.recording = false
+    local text = #log > 0 and table.concat(log, "\n") or "nothing was sent to the server"
+    B.clipboard(text)
+    B.Window.toast({ title = "Recorded", text = string.format("%d calls copied. Paste them to send.", #log), icon = "clipboard" })
+  end)
+  return true
+end
+
+-- While it burns, the game's own mouse updates (the real cursor, sent twenty times a second) would be mixed in with the ones sent
+-- here, and half the time the server would be told the mouse is somewhere else: so the game's own are held back, only
+-- for as long as it burns. Put in the first time it burns, and only where the executor can.
+local function filterGame()
+  if Flame.filtered or type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return end
+  Flame.filtered = true
+  local old
+  old = hookmetamethod(game, "__namecall", (newcclosure or function(f) return f end)(function(self, ...)
+    if Flame.burning and getnamecallmethod() == "FireServer" and not (checkcaller and checkcaller()) and self.Name == "MainEvent" then
+      if (...) == "UpdateMousePosI2" then return end
+    end
+    return old(self, ...)
+  end))
+end
+
+-- called by the ragebot's step with the target it has chosen; true: this took the frame
+function Flame.step(target, state, me, now)
+  if not chosen() or state ~= "up" then
+    if Flame.burning or Flame.animateWas then release() end
+    return false
+  end
+  local character = target.Character
+  local torso = character and character.Parent and (character:FindFirstChild("UpperTorso") or character:FindFirstChild("HumanoidRootPart"))
+  local root = B.root()
+  if not (torso and root) then return false end
+  local tool, held = find()
+  if not tool then return false end        -- (not owned: the ragebot goes and buys it)
+  if not held then tool.Parent = me end
+  -- out of rounds: reload it, as the other guns are, and wait for that
+  local rounds = tool:FindFirstChild("Ammo") and tonumber(tool.Ammo.Value) or 0
+  local busy = DH.api.flagOf(DH.api.effectsOf(me), "Reload")
+  if rounds <= 0 and (DH.api.reserve(Flame.name) > 0 or busy) then
+    if Flame.burning then
+      Flame.burning, Flame.aimAt, Flame.tool_ = false, nil, nil
+      pcall(function() tool:Deactivate() end)
+      lift()
+      stillBody(false)
+    end
+    DH.api.pin("void")
+    DH.api.setStatus("reloading flamethrower (void)")
+    local remote = DH.api.mainEvent()
+    if not busy and remote and now - (Flame.reloadAt or -10) > 1.2 then
+      Flame.reloadAt = now
+      pcall(function() remote:FireServer("Reload", tool) end)
+    end
+    return true
+  end
+  if rounds <= 0 then return false end     -- (none and none to reload: the ragebot buys ammo)
+  Flame.aimAt, Flame.tool_ = torso, tool
+  local back = -torso.CFrame.LookVector
+  back = Vector3.new(back.X, 0, back.Z)
+  back = back.Magnitude > 0.01 and back.Unit or Vector3.new(0, 0, 1)
+  -- (the flame starts about 4.5 studs in front of the body: read off the tool, the handle is 2 studs out and the
+  -- emitter 2.5 further along it. Close behind them that is past them, and it goes off the other side. So the body
+  -- stands back, with the start of the flame in front of them and the stream, 35 studs long, going through them)
+  -- It did nothing at 12, 8 or 6 studs with the body moved onto them every frame, and by hand it hurts from 30 to 45 studs
+  -- away with the body standing still. So the body is put about 30 studs off and left there, and moved again only when
+  -- they get out past 42 or in closer than 15: a body that stays where it is, as by hand, instead of one set down behind
+  -- them again every frame.
+  -- (the other Da Hood script that flames people with the ragebot circles them: 11 studs out, 3.5 above their head,
+  -- turning at 3.5 rad a second, facing their head, and pulls the trigger with Tool:Activate plus a VirtualUser
+  -- right-button press. It is the one thing it does that this did not, so it is done the same way here)
+  local head = target.Character and target.Character:FindFirstChild("Head") or torso
+  Flame.angle = ((Flame.angle or 0) + 3.5 * (now - (Flame.lastStep or now))) % (2 * math.pi)
+  Flame.lastStep = now
+  local station = head.Position + Vector3.new(math.cos(Flame.angle) * 11, 3.5, math.sin(Flame.angle) * 11)
+  Flame.station, Flame.stationOf = station, target
+  DH.api.pin("spot", station, head.Position)
+  -- (the trigger is pulled once and held, as a hand does: pulled again and again it can restart the tool's own
+  -- fire loop each time, which then never gets to deal its damage)
+  if not Flame.burning then
+    filterGame()
+    Flame.fired = now
+    pcall(function() tool:Activate() end)
+    Flame.burning = true
+  end
+  if now - (Flame.vuAt or 0) > 0.25 then
+    Flame.vuAt = now
+    pcall(function()
+      local vu = game:GetService("VirtualUser")
+      vu:Button2Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+    end)
+  end
+  if not Flame.pressed and type(mouse1press) == "function" and not B.Window.anyOpen() then
+    Flame.pressed = true
+    pcall(mouse1press)
+  end
+  -- (what the tool itself is doing, so it can be told whether the server is firing it: the rounds going down,
+  -- and its flame emitter on)
+  local part = tool:FindFirstChild("Part")
+  local emitter = part and part:FindFirstChild("Flame")
+  -- (and what it has done to them since it began: health and armor lost, so it can be told whether it hurts at all)
+  local humanoid = character:FindFirstChildOfClass("Humanoid")
+  local total = (humanoid and humanoid.Health or 0) + DH.api.armorOf(character)
+  if Flame.begunOn ~= target or not Flame.begunAt then Flame.begunOn, Flame.begunAt, Flame.begunTotal = target, now, total end
+  DH.api.setStatus(string.format("burning %s | rounds %d | %.0f lost in %.0fs | %.1f studs from them", target.Name, rounds,
+    math.max(Flame.begunTotal - total, 0), now - Flame.begunAt, (root.Position - torso.Position).Magnitude))
+  return true
+end
+
+-- every frame while it burns: the body turned to them (after the ragebot has placed it). The view is the ragebot's own (View setting).
+local function aim()
+  local torso = Flame.aimAt
+  if not (Flame.burning and DH.on and torso and torso.Parent) then return end
+  local root = B.root()
+  if root then
+    local here = root.Position
+    root.CFrame = CFrame.lookAt(here, Vector3.new(torso.Position.X, here.Y, torso.Position.Z))
+    -- the flame is not thrown from the middle of the body: the handle is held out to one side and slightly across.
+    -- So the body is turned until the line the flame leaves along, from where it starts, passes through them
+    -- (read off the handle as it is now: it moves with the body, so each turn shows what the next needs)
+    local handle = Flame.tool_ and Flame.tool_:FindFirstChild("Handle")
+    if handle then
+      for _ = 1, 1 do
+        local start = (handle.CFrame * CFrame.new(0, 0.35, -2.5)).Position
+        local along = handle.CFrame.LookVector
+        along = Vector3.new(along.X, 0, along.Z)
+        local want = Vector3.new(torso.Position.X - start.X, 0, torso.Position.Z - start.Z)
+        if along.Magnitude < 0.01 or want.Magnitude < 0.01 then break end
+        along, want = along.Unit, want.Unit
+        -- (a part of the way each time, and it runs a few times a frame: if the handle has not caught up with the
+        -- last turn yet, the whole turn applied twice goes past them)
+        local turn = math.atan2(along:Cross(want).Y, along:Dot(want)) * 0.6
+        if math.abs(turn) < 0.002 then break end
+        local at = root.CFrame
+        root.CFrame = CFrame.new(at.Position) * CFrame.Angles(0, turn, 0) * (at - at.Position)
+      end
+      -- and up or down: the hand holds it a little above or below the line, and the stream goes the way the handle
+      -- points, so the body is moved up or down until that line is at their middle at their distance
+      local start = (handle.CFrame * CFrame.new(0, 0.35, -2.5)).Position
+      local along = handle.CFrame.LookVector
+      local flat = Vector3.new(along.X, 0, along.Z).Magnitude
+      if flat > 0.05 then
+        local far = Vector3.new(torso.Position.X - start.X, 0, torso.Position.Z - start.Z).Magnitude
+        local arrives = start.Y + along.Y / flat * far
+        local lift = math.clamp((torso.Position.Y - arrives) * 0.6, -8, 8)
+        root.CFrame = root.CFrame + Vector3.new(0, lift, 0)
+      end
+    end
+  end
+  -- Where it burns is where the game's own client says the mouse is: by hand it sends "UpdateMousePosI2" with the point
+  -- the mouse is on, about twenty times a second (read off a recording of the tool fired by hand), and nothing else, the
+  -- trigger itself reaching the server on its own. So that point is sent here, on them, and kept sent.
+  local now = os.clock()
+  if now - (Flame.sentAt or 0) >= 0.015 then
+    Flame.sentAt = now
+    local remote = DH.api.mainEvent()
+    if remote then
+      local at = torso.Position
+      pcall(function() remote:FireServer("UpdateMousePosI2", at.X, at.Y, at.Z) end)
+    end
+  end
+  -- the view theirs (spectate), and the cursor on them where the executor can move it: a tool that aims by the mouse
+  -- reads where the cursor is, and by hand that is on them
+  local view = workspace.CurrentCamera
+  local humanoid = torso.Parent and torso.Parent:FindFirstChildOfClass("Humanoid")
+  if view and humanoid and view.CameraSubject ~= humanoid then view.CameraSubject = humanoid end
+  if view and type(mousemoveabs) == "function" and not B.Window.anyOpen() then
+    local point, onScreen = view:WorldToViewportPoint(torso.Position)
+    if onScreen then pcall(mousemoveabs, point.X, point.Y + S.GuiService:GetGuiInset().Y) end
+  end
+end
+
+local function start()
+  B.connect(S.RunService.Heartbeat, function() B.try("dahood.flame.aim", aim) end, "dahood.flame.turn")
+  B.connect(S.RunService.Stepped, function() B.try("dahood.flame.aim", aim) end, "dahood.flame.step")
+  -- (last of the frame, after the ragebot has put the body where it keeps it, so the turn is not undone)
+  pcall(function() S.RunService:UnbindFromRenderStep("EcstasyFlameAim") end)
+  S.RunService:BindToRenderStep("EcstasyFlameAim", Enum.RenderPriority.Last.Value, function() pcall(aim) end)
+  B.onUnload:connect(function() pcall(function() S.RunService:UnbindFromRenderStep("EcstasyFlameAim") end) end)
+  Config.on("dahood.on", function(on) if not on then release() end end)
+  B.onUnload:connect(function() pcall(release) end)
+end
+DH.parts[#DH.parts + 1] = { id = "flame", start = start }
+end
 do -- dahood_fly.lua
 -- ============================================================================
 --  Da Hood     flight: the universal flight's clips, booms, trails and sounds,
@@ -44453,8 +44872,13 @@ local S, util, Motion, UI, Config, Window, Assets = B.S, B.util, B.Motion, B.UI,
 local DH = B.DaHood
 
 local HIT_SOUNDS = { { "off", "None" }, { "tick", "Tick" }, { "pop", "Pop" }, { "blip", "Blip" }, { "clack", "Clack" }, { "snap", "Snap" }, { "chirp", "Chirp" },
-  { "thud", "Thud" }, { "punch", "Punch" }, { "bell", "Bell" }, { "ding", "Ding" }, { "glass", "Glass" }, { "coin", "Coin" }, { "zap", "Zap" } }
-local KNOCK_SOUNDS = { { "off", "None" }, { "kill_chime", "Chime" }, { "kill_bass", "Bass drop" }, { "kill_coins", "Coins" }, { "kill_gong", "Gong" }, { "kill_sweep", "Sweep" },
+  { "thud", "Thud" }, { "punch", "Punch" }, { "bell", "Bell" }, { "ding", "Ding" }, { "glass", "Glass" }, { "coin", "Coin" }, { "zap", "Zap" },
+  { "rbx:Gamesense", "Gamesense (Roblox)" }, { "rbx:Minecraft", "Minecraft (Roblox)" }, { "rbx:Neverlose", "Neverlose (Roblox)" }, { "rbx:Bameware", "Bameware (Roblox)" },
+  { "rbx:Rust", "Rust (Roblox)" }, { "rbx:Cod", "COD (Roblox)" }, { "rbx:Sparkle", "Sparkle (Roblox)" }, { "rbx:Bow", "Bow hit (Roblox)" },
+  { "rbx:TF2", "TF2 (Roblox)" }, { "rbx:MM2", "MM2 (Roblox)" }, { "rbx:custom", "Custom ID" } }
+local RBX_SOUNDS = { Gamesense = "4817809188", Minecraft = "131197435969853", Neverlose = "6565370984", Bameware = "6565367558", Rust = "6565371338",
+  Cod = "160432334", Sparkle = "110241936966089", Bow = "1053296915", TF2 = "3455144981", MM2 = "296102734" }
+local KNOCK_SOUNDS = { { "off", "None" }, { "rbx:Gamesense", "Gamesense (Roblox)" }, { "rbx:Neverlose", "Neverlose (Roblox)" }, { "rbx:Rust", "Rust (Roblox)" }, { "rbx:custom", "Custom ID" }, { "kill_chime", "Chime" }, { "kill_bass", "Bass drop" }, { "kill_coins", "Coins" }, { "kill_gong", "Gong" }, { "kill_sweep", "Sweep" },
   { "bell", "Bell" }, { "glass", "Glass" }, { "punch", "Punch" } }
 local STYLES = { { "cross", "Cross" }, { "plus", "Plus" }, { "ring", "Ring" }, { "burst", "Burst" }, { "square", "Square" } }
 local VOICES = 3             -- copies of a sound: quick hits overlap instead of cutting each other off
@@ -44502,7 +44926,7 @@ local function start()
     markerKnock = Color3.fromRGB(255, 84, 84), damage = true, card = true,
     hitSparks = false, sparkCount = 14, sparkBright = 100, sparkColor = Color3.fromRGB(255, 170, 50),
     -- no real gun-shot samples in a hitsound pack: keep off; mute the game's guns instead (or pick a short click below)
-    shotSound = "off", shotVolume = 50, muteGuns = "auto", muteAll = false, muteHit = true,
+    hitCustomId = "", shotSound = "off", shotVolume = 50, muteGuns = "auto", muteAll = false, muteHit = true,
     oneTapBanner = true, hitGhost = false, hitGhostColor = Color3.fromRGB(255, 80, 120), hitGhostLife = 1.2, ring = false, ringColor = Color3.fromRGB(255, 70, 110) }) do
     Config.define("dahood." .. id, default)
     map[id] = "dahood." .. id
@@ -44521,7 +44945,13 @@ local function start()
   local function play(name, volume, speed)
     if not name or name == "off" or volume <= 0 then return false end
     local id
-    if string.sub(name, 1, 5) == "file:" then id = Assets.id("hitsounds/" .. string.sub(name, 6)) else id = Assets.sound("hit_" .. name) end
+    if string.sub(name, 1, 4) == "rbx:" then
+      -- (played straight from Roblox's own servers: nothing is written to disk or loaded through the executor)
+      local key = string.sub(name, 5)
+      local raw = key == "custom" and tostring(Config.get("dahood.hitCustomId") or "") or RBX_SOUNDS[key]
+      raw = raw and string.match(raw, "%d+")
+      id = raw and ("rbxassetid://" .. raw)
+    elseif string.sub(name, 1, 5) == "file:" then id = Assets.id("hitsounds/" .. string.sub(name, 6)) else id = Assets.sound("hit_" .. name) end
     if not id then return false end
     if not (host and host.Parent) then
       host = Instance.new("Folder")
@@ -44530,8 +44960,9 @@ local function start()
       B.own(host)
       table.clear(voices)
     end
-    local set = voices[name]
-    if not set then set = { at = 0 }; voices[name] = set end
+    local setKey = name == "rbx:custom" and id or name
+    local set = voices[setKey]
+    if not set then set = { at = 0 }; voices[setKey] = set end
     set.at = set.at % VOICES + 1
     local sound = set[set.at]
     if not sound then
@@ -45152,6 +45583,7 @@ local function display(page)
   sound:dropdown({ id = "dahood.hitSound", label = "Body hit", tip = "Sound when you hit someone.", options = DHfx.HIT_SOUNDS, default = "tick" })
   sound:dropdown({ id = "dahood.headSound", label = "Head hit", desc = "None: the body sound.", options = DHfx.HIT_SOUNDS, default = "glass" })
   sound:dropdown({ id = "dahood.knockSound", label = "Knock", tip = "Sound when you knock someone.", options = DHfx.KNOCK_SOUNDS, default = "kill_chime" })
+  sound:input({ id = "dahood.hitCustomId", label = "Custom ID", desc = "Roblox sound ID for the Custom ID choice above (numbers only).", default = "" })
   sound:slider({ id = "dahood.hitVolume", label = "Volume", tip = "How loud hit sounds are.", min = 0, max = 100, step = 5, default = 60, suffix = "%" })
   sound:toggle({ id = "dahood.hitPitch", label = "Pitch up", desc = "Each hit in a run sounds a little higher.", default = true })
   sound:toggle({ id = "dahood.muteHit", label = "Mute hit", desc = "Hushes the game's own hit sound.", default = true })
